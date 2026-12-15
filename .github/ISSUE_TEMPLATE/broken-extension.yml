@@ -1,0 +1,26 @@
+name: Broken Extension
+description: Report an anime extension that stopped loading, searching, or playing video.
+title: "[Broken]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: extension
+    attributes:
+      label: Extension Name & Version
+      placeholder: "e.g. Example Anime v0.0.1"
+    validations:
+      required: true
+  - type: input
+    id: app_version
+    attributes:
+      label: App & Version
+      placeholder: "e.g. Ayomi 0.9.97 / Mangayomi 0.9.97"
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce & Error Message
+      description: What failed (Popular, Search, Episodes, or Video Player)? Include any error shown.
+    validations:
+      required: true

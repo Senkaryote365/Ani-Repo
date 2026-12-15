@@ -1,0 +1,18 @@
+{
+  "name": "ayomi-extensions",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Native JavaScript & Dart anime extension repository for Ayomi and Mangayomi",
+  "scripts": {
+    "validate": "node scripts/validate-extensions.mjs",
+    "build": "node scripts/build-repo.mjs",
+    "build:dist": "node scripts/build-repo.mjs --out-dir dist",
+    "test": "node --test test/*.test.mjs",
+    "new": "node scripts/new-extension.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "Apache-2.0"
+}

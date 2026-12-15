@@ -1,0 +1,12 @@
+{
+  "name": "Ayomi Anime Extensions",
+  "shortName": "Ayomi Extensions",
+  "description": "Community anime extensions repository compatible with Ayomi and Mangayomi.",
+  "owner": "Creative-ship365",
+  "repo": "ayomi-extensions",
+  "defaultBranch": "main",
+  "publishBranch": "repo",
+  "website": "https://Creative-ship365.github.io/ayomi-extensions",
+  "sourceRepoUrl": "https://github.com/Creative-ship365/ayomi-extensions",
+  "appMinVerReq": "0.5.0"
+}

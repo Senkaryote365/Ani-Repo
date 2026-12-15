@@ -1,0 +1,26 @@
+name: Source Request
+description: Request a new anime source extension.
+title: "[Request]: "
+labels: ["enhancement"]
+body:
+  - type: input
+    id: name
+    attributes:
+      label: Source Name
+      placeholder: "e.g. SiteName"
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: Website URL
+      placeholder: "https://..."
+    validations:
+      required: true
+  - type: input
+    id: lang
+    attributes:
+      label: Language
+      placeholder: "e.g. en, ja, es, all"
+    validations:
+      required: true
