@@ -11,8 +11,8 @@
     "itemType": 1,
     "isManga": false,
     "typeSource": "single",
-    "version": "0.0.2",
-    "versionLast": "0.0.2",
+    "version": "0.0.3",
+    "versionLast": "0.0.3",
     "appMinVerReq": "0.5.0",
     "isActive": true,
     "isAdded": false,
@@ -26,7 +26,7 @@
     "dateFormatLocale": "",
     "headers": "",
     "additionalParams": "",
-    "notes": "JAV streaming source (Censored, Uncensored, Amateur, FC2PPV) supporting VsEmbed (VS), EmbedOrigin (SO), LuluStream (LU), VidHide (EV), and StreamTape (ST)."
+    "notes": "JAV streaming source (Censored, Uncensored, Amateur, FC2PPV) prioritizing fastest CDNs (EmbedOrigin, VsEmbed, VidHide) and skipping slow fallback embeds when fast mirrors succeed."
   },
   {
     "id": 100100101,

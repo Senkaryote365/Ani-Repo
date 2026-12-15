@@ -352,7 +352,7 @@ export function createExtensionSandbox(sourceStub = {}, runtimeOverrides = {}) {
     parseDates: (values = []) =>
       Array.isArray(values) ? values.map(() => String(Date.now())) : [],
     evaluateJavascriptViaWebview: async () => "",
-    createHlsProxyUrl: async (url) => url,
+    createHlsProxyUrl: runtimeOverrides.createHlsProxyUrl || (async (url) => url),
     parseEpub: async () => ({ title: "", author: "", chapters: [] }),
     parseEpubChapter: async () => "",
     sibnetExtractor: async () => [],

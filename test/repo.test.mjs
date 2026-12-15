@@ -370,11 +370,87 @@ test("popjav.js resolves VsEmbed (VS) AES tracking and EmbedOrigin (SO) servers 
 
   const videos = await extension.getVideoList("https://popjav.in/censored/pp-demo/#ep=e1");
   assert.equal(videos.length, 3);
-  assert.equal(videos[0].quality, "VS (VsEmbed) - HLS");
-  assert.equal(videos[0].url, "https://cdn.vs.example/play/master.txt");
-  assert.equal(videos[1].quality, "VS (VsEmbed) - Mirror");
-  assert.equal(videos[2].quality, "SO (EmbedOrigin) - HLS");
-  assert.equal(videos[2].url, "https://cdn.so.example/master.m3u8");
-  assert.equal(videos[2].headers.Origin, undefined);
-  assert.equal(videos[2].headers.Referer, undefined);
+  assert.equal(videos[0].quality, "SO (EmbedOrigin) - HLS");
+  assert.equal(videos[0].url, "https://cdn.so.example/master.m3u8");
+  assert.equal(videos[0].headers.Origin, undefined);
+  assert.equal(videos[0].headers.Referer, undefined);
+  assert.equal(videos[1].quality, "VS (VsEmbed) - HLS");
+  assert.equal(videos[1].url, "https://cdn.vs.example/play/master.txt");
+  assert.equal(videos[2].quality, "VS (VsEmbed) - Mirror");
+});
+
+test("popjav.js prefers VidHide hls2/hls3 over TikTok hls4 and skips StreamTape when fast mirrors succeed", async () => {
+  const popjavPath = path.join(ROOT_DIR, "javascript", "anime", "src", "all", "popjav.js");
+  const code = fs.readFileSync(popjavPath, "utf8");
+
+  class VidHideDoc {
+    constructor(html) { this.html = String(html || ""); }
+    selectFirst() { return { text: "", getHref: "", getSrc: "", attr: () => "" }; }
+    select(sel) {
+      if (sel === "#e1 span") {
+        return [
+          { className: "e1s1", text: "EV", attr: () => "e1s1" },
+          { className: "e1s2", text: "ST", attr: () => "e1s2" },
+        ];
+      }
+      return [];
+    }
+  }
+
+  const packedPost = `eval(function(p,a,c,k,e,d){while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+c+'\\\\b','g'),k[c])}}return p}('0 1=\\'<2 3="4://5.6/v/7"></2>\\';0 8=\\'<2 3="4://9.a/e/7"></2>\\';',11,11,'var|e1s1|iframe|src|https|minochinos|com|vid123|e1s2|streamtape|com'.split('|'),0,{}))`;
+  const postHtml = `<script>${packedPost}</script>`;
+
+  const vidHideHtml = `<script>var links = ${JSON.stringify({
+    hls4: "/stream/tt-tok/master.m3u8",
+    hls3: "https://cdn.smartcheckout.shop/vid123/master.txt",
+    hls2: "https://cdn.acek-cdn.com/hls2/vid123/master.m3u8",
+  })};</script>`;
+  const hls2Master = [
+    "#EXTM3U",
+    '#EXT-X-STREAM-INF:BANDWIDTH=489437,RESOLUTION=852x480',
+    "index-480.m3u8",
+    '#EXT-X-STREAM-INF:BANDWIDTH=1090668,RESOLUTION=1280x720',
+    "index-720.m3u8",
+    '#EXT-X-STREAM-INF:BANDWIDTH=2769826,RESOLUTION=1920x1080',
+    "index-1080.m3u8",
+  ].join("\n");
+
+  const requested = [];
+  const proxiedUrls = [];
+  const { extension } = loadJsExtension(code, "popjav.js", {
+    Document: VidHideDoc,
+    createHlsProxyUrl: async (targetUrl) => {
+      proxiedUrls.push(targetUrl);
+      return `http://127.0.0.1:9999/tok/playlist.m3u8?u=${encodeURIComponent(targetUrl)}`;
+    },
+    http: async (_method, url) => {
+      requested.push(url);
+      if (url.includes("minochinos.com/v/vid123")) {
+        return { statusCode: 200, body: vidHideHtml, headers: {}, request: { url: "https://callistanise.com/v/vid123" } };
+      }
+      if (url.includes("cdn.acek-cdn.com/hls2/vid123/master.m3u8")) {
+        return { statusCode: 200, body: hls2Master, headers: {}, request: { url } };
+      }
+      return { statusCode: 200, body: postHtml, headers: {}, request: { url } };
+    },
+  });
+
+  const videos = await extension.getVideoList("https://popjav.in/fc2/pp-demo/#ep=e1");
+  assert.ok(!requested.some((u) => u.includes("streamtape.com")), "StreamTape should be skipped when Wave 1 succeeds");
+  assert.ok(proxiedUrls.includes("https://cdn.smartcheckout.shop/vid123/master.txt"));
+  assert.deepEqual(
+    [...videos.map((v) => v.quality)],
+    [
+      "EV (VidHide) - Auto",
+      "EV (VidHide) - 1080p",
+      "EV (VidHide) - 720p",
+      "EV (VidHide) - 480p",
+      "EV (VidHide) - Alt",
+      "EV (VidHide) - Mirror",
+    ],
+  );
+  assert.equal(videos[0].url, "https://cdn.acek-cdn.com/hls2/vid123/master.m3u8");
+  assert.equal(videos[1].url, "https://cdn.acek-cdn.com/hls2/vid123/index-1080.m3u8");
+  assert.match(videos[4].url, /^http:\/\/127\.0\.0\.1:9999\//);
+  assert.equal(videos[5].originalUrl, "https://callistanise.com/stream/tt-tok/master.m3u8");
 });

@@ -9,13 +9,13 @@ const mangayomiSources = [
     itemType: 1,
     sourceCodeLanguage: 1,
     isManga: false,
-    version: "0.0.2",
+    version: "0.0.3",
     appMinVerReq: "0.5.0",
     isNsfw: true,
     hasCloudflare: true,
     dateFormat: "",
     dateFormatLocale: "",
-    notes: "JAV streaming source (Censored, Uncensored, Amateur, FC2PPV) supporting VsEmbed (VS), EmbedOrigin (SO), LuluStream (LU), VidHide (EV), and StreamTape (ST)."
+    notes: "JAV streaming source (Censored, Uncensored, Amateur, FC2PPV) prioritizing fastest CDNs (EmbedOrigin, VsEmbed, VidHide) and skipping slow fallback embeds when fast mirrors succeed."
   }
 ];
 
@@ -43,8 +43,8 @@ const _AES_INV_SBOX = new Uint8Array(256);
 class DefaultExtension extends MProvider {
   constructor() {
     super();
-    this.client = new Client({ timeout: 15, connectTimeout: 8 });
-    this.embedClient = new Client({ timeout: 10, connectTimeout: 6 });
+    this.client = new Client({ timeout: 12, connectTimeout: 6 });
+    this.embedClient = new Client({ timeout: 6, connectTimeout: 4 });
     this.preferences = new SharedPreferences();
   }
 
@@ -544,6 +544,7 @@ class DefaultExtension extends MProvider {
 
   async _parseHlsVariants(masterUrl, headers, prefix, forceMaster = false) {
     const out = [];
+    const parsedVariants = [];
     try {
       const res = await this.embedClient.get(masterUrl, headers);
       const body = res && res.body ? res.body : "";
@@ -559,25 +560,47 @@ class DefaultExtension extends MProvider {
           const streamLine = lines.find((l, i) => i > 0 && !l.startsWith("#"));
           if (!streamLine) continue;
           const resMatch = infoLine.match(/RESOLUTION=\d+x(\d+)/i);
-          const qualityLabel = resMatch ? `${prefix} - ${resMatch[1]}p` : `${prefix} - HLS`;
-          let finalUrl = streamLine;
-          if (!/^https?:\/\//i.test(finalUrl)) {
-            if (finalUrl.startsWith("/")) {
-              finalUrl = `${this._originOf(masterUrl)}${finalUrl}`;
+          const height = resMatch ? parseInt(resMatch[1], 10) : 0;
+          const qualityLabel = height > 0 ? `${prefix} - ${height}p` : `${prefix} - HLS`;
+          let rawVariantUrl = streamLine;
+          if (!/^https?:\/\//i.test(rawVariantUrl)) {
+            if (rawVariantUrl.startsWith("/")) {
+              rawVariantUrl = `${this._originOf(masterUrl)}${rawVariantUrl}`;
             } else {
-              finalUrl = `${base}${finalUrl}`;
+              rawVariantUrl = `${base}${rawVariantUrl}`;
             }
           }
-          out.push({
-            url: finalUrl,
-            originalUrl: finalUrl,
-            quality: qualityLabel,
-            headers
+          const finalUrl = !/\.m3u8(\?|$)/i.test(rawVariantUrl)
+            ? await this._wrapProxyIfDisguised(rawVariantUrl, headers)
+            : rawVariantUrl;
+          parsedVariants.push({
+            height,
+            video: {
+              url: finalUrl,
+              originalUrl: rawVariantUrl,
+              quality: qualityLabel,
+              headers
+            }
           });
         }
       }
     } catch (_) {
       // Fall back to master playlist URL below
+    }
+    if (parsedVariants.length > 1) {
+      const proxiedMaster = !/\.m3u8(\?|$)/i.test(masterUrl)
+        ? await this._wrapProxyIfDisguised(masterUrl, headers)
+        : masterUrl;
+      out.push({
+        url: proxiedMaster,
+        originalUrl: masterUrl,
+        quality: `${prefix} - Auto`,
+        headers
+      });
+      parsedVariants.sort((a, b) => b.height - a.height);
+    }
+    for (const item of parsedVariants) {
+      out.push(item.video);
     }
     if (out.length === 0) {
       const finalUrl = forceMaster || !/\.m3u8(\?|$)/i.test(masterUrl)
@@ -805,16 +828,48 @@ class DefaultExtension extends MProvider {
       for (const content of searchTargets) {
         if (!content) continue;
 
-        // VidHide / Minochinos / iplayerhls style: var links={"hls4":"...","hls3":"...","hls2":"..."}
+        // VidHide / Minochinos / callistanise style: var links={"hls4":"/stream/...","hls3":"...master.txt","hls2":"...master.m3u8"}
+        // Prefer hls2 (direct CDN) and hls3 (disguised HLS) over hls4 (/stream/ -> TikTok CDN, often ISP-blocked).
         const linksMatch = content.match(/links\s*=\s*(\{[^}]+\})/);
         if (linksMatch) {
           try {
             const linksObj = JSON.parse(linksMatch[1]);
-            const candidate = linksObj.hls4 || linksObj.hls2 || linksObj.hls3 || linksObj.hls1;
-            if (candidate) {
-              const masterUrl = this._absUrl(candidate, finalOrigin);
-              return await this._parseHlsVariants(masterUrl, finalHeaders, `${label} (${this._hostTag(embedUrl)})`);
-            }
+            const hostTag = this._hostTag(embedUrl);
+            const prefix = `${label} (${hostTag})`;
+            const out = [];
+            const seenLinkUrls = new Set();
+            let parsedPrimary = false;
+
+            const addDirectOrParsed = async (rawCandidate, tagSuffix, forceMaster) => {
+              if (!rawCandidate || typeof rawCandidate !== "string") return;
+              const abs = this._absUrl(rawCandidate, finalOrigin);
+              if (!abs || seenLinkUrls.has(abs)) return;
+              seenLinkUrls.add(abs);
+              const qPrefix = tagSuffix ? `${prefix} ${tagSuffix}` : prefix;
+              if (!parsedPrimary) {
+                parsedPrimary = true;
+                const parsed = await this._parseHlsVariants(abs, finalHeaders, qPrefix, forceMaster);
+                for (const item of parsed) out.push(item);
+              } else {
+                const isM3u8 = /\.m3u8(\?|$)/i.test(abs);
+                const finalUrl = forceMaster || !isM3u8
+                  ? await this._wrapProxyIfDisguised(abs, finalHeaders)
+                  : abs;
+                out.push({
+                  url: finalUrl,
+                  originalUrl: abs,
+                  quality: tagSuffix ? `${prefix} - ${tagSuffix}` : `${prefix} - Auto`,
+                  headers: finalHeaders
+                });
+              }
+            };
+
+            await addDirectOrParsed(linksObj.hls2, "", false);
+            await addDirectOrParsed(linksObj.hls1, "H1", false);
+            await addDirectOrParsed(linksObj.hls3, "Alt", true);
+            await addDirectOrParsed(linksObj.hls4, "Mirror", false);
+
+            if (out.length > 0) return out;
           } catch (_) {}
         }
 
@@ -854,7 +909,7 @@ class DefaultExtension extends MProvider {
     if (!m) return "Video";
     const host = m[1].toLowerCase();
     if (host.includes("lplaygo") || host.includes("luplaylu") || host.includes("lulu")) return "LuluStream";
-    if (host.includes("minochinos") || host.includes("vidhide") || host.includes("iplayerhls")) return "VidHide";
+    if (host.includes("minochinos") || host.includes("callistanise") || host.includes("vidhide") || host.includes("iplayerhls")) return "VidHide";
     if (host.includes("vsembed")) return "VsEmbed";
     if (host.includes("embedorigin") || host.includes("streamorigin")) return "EmbedOrigin";
     if (host.includes("streamtape")) return "StreamTape";
@@ -863,12 +918,46 @@ class DefaultExtension extends MProvider {
 
   _priorityRank(url) {
     const lower = url.toLowerCase();
-    if (lower.includes("lplaygo") || lower.includes("luplaylu") || lower.includes("lulu")) return 0;
-    if (lower.includes("minochinos") || lower.includes("vidhide") || lower.includes("iplayerhls")) return 1;
-    if (lower.includes("vsembed")) return 2;
-    if (lower.includes("embedorigin") || lower.includes("streamorigin")) return 3;
-    if (lower.includes("streamtape")) return 4;
-    return 5;
+    if (lower.includes("embedorigin") || lower.includes("streamorigin")) return 0;
+    if (lower.includes("vsembed")) return 1;
+    if (lower.includes("minochinos") || lower.includes("callistanise") || lower.includes("vidhide")) return 2;
+    if (lower.includes("lplaygo") || lower.includes("luplaylu") || lower.includes("lulu")) return 3;
+    if (lower.includes("streamtape")) return 5;
+    return 4;
+  }
+
+  _isPrimaryFastEmbed(url) {
+    const lower = String(url || "").toLowerCase();
+    return (
+      lower.includes("embedorigin") ||
+      lower.includes("streamorigin") ||
+      lower.includes("vsembed") ||
+      lower.includes("minochinos") ||
+      lower.includes("callistanise") ||
+      lower.includes("vidhide") ||
+      lower.includes("lplaygo") ||
+      lower.includes("luplaylu") ||
+      lower.includes("lulu")
+    );
+  }
+
+  _streamScore(video) {
+    const q = String((video && video.quality) || "").toLowerCase();
+    const orig = String((video && (video.originalUrl || video.url)) || "").toLowerCase();
+    // Push known TikTok-CDN mirrors and StreamTape to the bottom so Ayomi never picks ISP-blocked/stalled streams first.
+    if (q.includes("streamtape") || orig.includes("streamtape")) return 80;
+    if (orig.includes("play-tt") || orig.includes("tiktokcdn")) return 60;
+    if (q.includes("(vsembed) - mirror") || q.includes("(vsembed) - alt")) return 61;
+    if (q.includes("mirror") && q.includes("vidhide")) return 62;
+    if (q.includes("(embedorigin)")) return q.includes("hls") ? 0 : 1;
+    if (q.includes("(vsembed)")) return q.includes("hls") ? 10 : 11;
+    if (q.includes("vidhide")) {
+      if (q.includes("- alt") || q.includes("alt -")) return 25;
+      if (q.includes("- h1") || q.includes("h1 -")) return 26;
+      return 20;
+    }
+    if (q.includes("(lulustream)")) return 30;
+    return 40;
   }
 
   async getVideoList(url) {
@@ -912,25 +1001,42 @@ class DefaultExtension extends MProvider {
 
     embeds.sort((a, b) => this._priorityRank(a.url) - this._priorityRank(b.url));
 
-    const resolvedLists = await Promise.all(
-      embeds.map((embed) => this._resolveEmbed(embed.url, embed.label, pageUrl).catch(() => []))
-    );
+    const primaryEmbeds = embeds.filter((e) => this._isPrimaryFastEmbed(e.url));
+    const fallbackEmbeds = embeds.filter((e) => !this._isPrimaryFastEmbed(e.url));
+
+    const resolvedVideos = [];
+    if (primaryEmbeds.length > 0) {
+      const primaryLists = await Promise.all(
+        primaryEmbeds.map((embed) => this._resolveEmbed(embed.url, embed.label, pageUrl).catch(() => []))
+      );
+      for (const list of primaryLists) {
+        for (const v of list) resolvedVideos.push(v);
+      }
+    }
+
+    // Only wait on slow/dead-prone mirrors (StreamTape, iplayerhls, etc.) if fast primary servers produced nothing.
+    if (resolvedVideos.length === 0 && fallbackEmbeds.length > 0) {
+      const fallbackLists = await Promise.all(
+        fallbackEmbeds.map((embed) => this._resolveEmbed(embed.url, embed.label, pageUrl).catch(() => []))
+      );
+      for (const list of fallbackLists) {
+        for (const v of list) resolvedVideos.push(v);
+      }
+    }
+
+    resolvedVideos.sort((a, b) => this._streamScore(a) - this._streamScore(b));
 
     const videos = [];
     const seenUrls = new Set();
-    for (let i = 0; i < embeds.length; i++) {
-      const embed = embeds[i];
-      const resolved = resolvedLists[i] || [];
-      for (const v of resolved) {
-        if (v && v.url && !seenUrls.has(v.url)) {
-          seenUrls.add(v.url);
-          videos.push({
-            url: v.url,
-            originalUrl: v.originalUrl || v.url,
-            quality: v.quality || embed.label,
-            headers: v.headers || this.getHeaders(pageUrl)
-          });
-        }
+    for (const v of resolvedVideos) {
+      if (v && v.url && !seenUrls.has(v.url)) {
+        seenUrls.add(v.url);
+        videos.push({
+          url: v.url,
+          originalUrl: v.originalUrl || v.url,
+          quality: v.quality || "Default",
+          headers: v.headers || this.getHeaders(pageUrl)
+        });
       }
     }
 
