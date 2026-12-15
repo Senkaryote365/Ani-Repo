@@ -9,20 +9,42 @@ const mangayomiSources = [
     itemType: 1,
     sourceCodeLanguage: 1,
     isManga: false,
-    version: "0.0.1",
+    version: "0.0.2",
     appMinVerReq: "0.5.0",
     isNsfw: true,
     hasCloudflare: true,
     dateFormat: "",
     dateFormatLocale: "",
-    notes: "JAV streaming source (Censored, Uncensored, Amateur, FC2PPV) via LuluStream, VidHide/Minochinos, StreamTape, and compatible mirrors."
+    notes: "JAV streaming source (Censored, Uncensored, Amateur, FC2PPV) supporting VsEmbed (VS), EmbedOrigin (SO), LuluStream (LU), VidHide (EV), and StreamTape (ST)."
   }
 ];
+
+const _AES_SBOX = new Uint8Array(256);
+const _AES_INV_SBOX = new Uint8Array(256);
+(() => {
+  let p = 1;
+  let q = 1;
+  do {
+    p = (p ^ (p << 1) ^ (p & 0x80 ? 0x1b : 0)) & 0xff;
+    q ^= q << 1;
+    q ^= q << 2;
+    q ^= q << 4;
+    q &= 0xff;
+    if (q & 0x80) q ^= 0x09;
+    const x = q ^ ((q << 1) | (q >>> 7)) ^ ((q << 2) | (q >>> 6)) ^ ((q << 3) | (q >>> 5)) ^ ((q << 4) | (q >>> 4));
+    _AES_SBOX[p] = (x ^ 0x63) & 0xff;
+  } while (p !== 1);
+  _AES_SBOX[0] = 0x63;
+  for (let i = 0; i < 256; i++) {
+    _AES_INV_SBOX[_AES_SBOX[i]] = i;
+  }
+})();
 
 class DefaultExtension extends MProvider {
   constructor() {
     super();
-    this.client = new Client();
+    this.client = new Client({ timeout: 15, connectTimeout: 8 });
+    this.embedClient = new Client({ timeout: 10, connectTimeout: 6 });
     this.preferences = new SharedPreferences();
   }
 
@@ -57,6 +79,197 @@ class DefaultExtension extends MProvider {
   _originOf(url) {
     const m = String(url || "").match(/^(https?:\/\/[^/]+)/i);
     return m ? m[1] : "";
+  }
+
+  _hostOf(url) {
+    const m = String(url || "").match(/^https?:\/\/([^/:]+)/i);
+    return m ? m[1].toLowerCase() : "";
+  }
+
+  _headerCI(headers, targetKey) {
+    if (!headers || typeof headers !== "object") return "";
+    const lower = targetKey.toLowerCase();
+    for (const k of Object.keys(headers)) {
+      if (k.toLowerCase() === lower) {
+        return String(headers[k] || "");
+      }
+    }
+    return "";
+  }
+
+  _utf8Bytes(str) {
+    const bytes = [];
+    for (let i = 0; i < str.length; i++) {
+      const cp = str.codePointAt(i);
+      if (cp > 0xffff) i++;
+      if (cp < 0x80) bytes.push(cp);
+      else if (cp < 0x800) bytes.push(0xc0 | (cp >> 6), 0x80 | (cp & 0x3f));
+      else if (cp < 0x10000) bytes.push(0xe0 | (cp >> 12), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+      else bytes.push(0xf0 | (cp >> 18), 0x80 | ((cp >> 12) & 0x3f), 0x80 | ((cp >> 6) & 0x3f), 0x80 | (cp & 0x3f));
+    }
+    return new Uint8Array(bytes);
+  }
+
+  _utf8String(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length;) {
+      const b0 = bytes[i++];
+      if (b0 < 0x80) out += String.fromCharCode(b0);
+      else if (b0 < 0xe0) out += String.fromCharCode(((b0 & 0x1f) << 6) | (bytes[i++] & 0x3f));
+      else if (b0 < 0xf0) out += String.fromCharCode(((b0 & 0x0f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f));
+      else {
+        const cp = ((b0 & 0x07) << 18) | ((bytes[i++] & 0x3f) << 12) | ((bytes[i++] & 0x3f) << 6) | (bytes[i++] & 0x3f);
+        out += String.fromCodePoint(cp);
+      }
+    }
+    return out;
+  }
+
+  _xtime(x) {
+    return ((x << 1) ^ (x & 0x80 ? 0x1b : 0)) & 0xff;
+  }
+
+  _gmul(a, b) {
+    let res = 0;
+    while (b) {
+      if (b & 1) res ^= a;
+      a = this._xtime(a);
+      b >>= 1;
+    }
+    return res;
+  }
+
+  _aesExpandKey(keyBytes) {
+    const rk = new Uint8Array(176);
+    rk.set(keyBytes);
+    let rcon = 1;
+    for (let i = 16; i < 176; i += 4) {
+      let t0 = rk[i - 4], t1 = rk[i - 3], t2 = rk[i - 2], t3 = rk[i - 1];
+      if (i % 16 === 0) {
+        const tmp = t0;
+        t0 = _AES_SBOX[t1] ^ rcon;
+        t1 = _AES_SBOX[t2];
+        t2 = _AES_SBOX[t3];
+        t3 = _AES_SBOX[tmp];
+        rcon = this._xtime(rcon);
+      }
+      rk[i] = rk[i - 16] ^ t0;
+      rk[i + 1] = rk[i - 15] ^ t1;
+      rk[i + 2] = rk[i - 14] ^ t2;
+      rk[i + 3] = rk[i - 13] ^ t3;
+    }
+    return rk;
+  }
+
+  _aesEncBlock(block, rk) {
+    const s = Uint8Array.from(block);
+    for (let i = 0; i < 16; i++) s[i] ^= rk[i];
+    for (let r = 1; r <= 10; r++) {
+      for (let i = 0; i < 16; i++) s[i] = _AES_SBOX[s[i]];
+      let t = s[1]; s[1] = s[5]; s[5] = s[9]; s[9] = s[13]; s[13] = t;
+      t = s[2]; s[2] = s[10]; s[10] = t;
+      t = s[6]; s[6] = s[14]; s[14] = t;
+      t = s[15]; s[15] = s[11]; s[11] = s[7]; s[7] = s[3]; s[3] = t;
+      if (r < 10) {
+        for (let c = 0; c < 16; c += 4) {
+          const a0 = s[c], a1 = s[c + 1], a2 = s[c + 2], a3 = s[c + 3];
+          s[c] = this._xtime(a0) ^ (this._xtime(a1) ^ a1) ^ a2 ^ a3;
+          s[c + 1] = a0 ^ this._xtime(a1) ^ (this._xtime(a2) ^ a2) ^ a3;
+          s[c + 2] = a0 ^ a1 ^ this._xtime(a2) ^ (this._xtime(a3) ^ a3);
+          s[c + 3] = (this._xtime(a0) ^ a0) ^ a1 ^ a2 ^ this._xtime(a3);
+        }
+      }
+      for (let i = 0; i < 16; i++) s[i] ^= rk[r * 16 + i];
+    }
+    return s;
+  }
+
+  _aesDecBlock(block, rk) {
+    const s = Uint8Array.from(block);
+    for (let i = 0; i < 16; i++) s[i] ^= rk[10 * 16 + i];
+    for (let r = 9; r >= 0; r--) {
+      let t = s[13]; s[13] = s[9]; s[9] = s[5]; s[5] = s[1]; s[1] = t;
+      t = s[2]; s[2] = s[10]; s[10] = t;
+      t = s[6]; s[6] = s[14]; s[14] = t;
+      t = s[3]; s[3] = s[7]; s[7] = s[11]; s[11] = s[15]; s[15] = t;
+      for (let i = 0; i < 16; i++) s[i] = _AES_INV_SBOX[s[i]];
+      for (let i = 0; i < 16; i++) s[i] ^= rk[r * 16 + i];
+      if (r > 0) {
+        for (let c = 0; c < 16; c += 4) {
+          const a0 = s[c], a1 = s[c + 1], a2 = s[c + 2], a3 = s[c + 3];
+          s[c] = this._gmul(a0, 14) ^ this._gmul(a1, 11) ^ this._gmul(a2, 13) ^ this._gmul(a3, 9);
+          s[c + 1] = this._gmul(a0, 9) ^ this._gmul(a1, 14) ^ this._gmul(a2, 11) ^ this._gmul(a3, 13);
+          s[c + 2] = this._gmul(a0, 13) ^ this._gmul(a1, 9) ^ this._gmul(a2, 14) ^ this._gmul(a3, 11);
+          s[c + 3] = this._gmul(a0, 11) ^ this._gmul(a1, 13) ^ this._gmul(a2, 9) ^ this._gmul(a3, 14);
+        }
+      }
+    }
+    return s;
+  }
+
+  _hexToBytes(hex) {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < hex.length; i += 2) {
+      out[i / 2] = parseInt(hex.slice(i, i + 2), 16);
+    }
+    return out;
+  }
+
+  _bytesToHex(bytes) {
+    let out = "";
+    for (let i = 0; i < bytes.length; i++) {
+      out += bytes[i].toString(16).padStart(2, "0");
+    }
+    return out;
+  }
+
+  _vsKeyHex() {
+    const cps = [0x1d54a, 0x1d53c, 0x1d56e, 0x1d681, 0x1d53c, 0x1d683, 0x1d4da, 0x1d4d4, 0x1d4e8, 0x1d7d9, 0x1d7da, 0x1d7db];
+    let hex = cps.map((c) => c.toString(16)).join("");
+    hex += Math.floor(Date.now() / 864e5).toString(16);
+    return hex.slice(0, 32).padEnd(32, "0");
+  }
+
+  _vsIvHex(host) {
+    const cps = [0x1f510, 0x1f5dd, 0x1f511, 0x1f6aa, 0x1f6e1, 0x26a1];
+    let hex = cps.map((c) => c.toString(16)).join("");
+    if (host) hex += this._bytesToHex(this._utf8Bytes(host));
+    return hex.length > 32 ? hex.slice(0, 32) : hex.padEnd(32, "0");
+  }
+
+  _aesCbcEncryptHex(plain, keyHex, ivHex) {
+    const rk = this._aesExpandKey(this._hexToBytes(keyHex));
+    const data = this._utf8Bytes(plain);
+    const pad = 16 - (data.length % 16);
+    const padded = new Uint8Array(data.length + pad);
+    padded.set(data);
+    padded.fill(pad, data.length);
+    const out = new Uint8Array(padded.length);
+    let prev = this._hexToBytes(ivHex);
+    for (let i = 0; i < padded.length; i += 16) {
+      const blk = new Uint8Array(16);
+      for (let j = 0; j < 16; j++) blk[j] = padded[i + j] ^ prev[j];
+      prev = this._aesEncBlock(blk, rk);
+      out.set(prev, i);
+    }
+    return this._bytesToHex(out);
+  }
+
+  _aesCbcDecryptHex(cipherHex, keyHex, ivHex) {
+    const rk = this._aesExpandKey(this._hexToBytes(keyHex));
+    const data = this._hexToBytes(cipherHex);
+    if (data.length === 0 || data.length % 16 !== 0) return "";
+    const out = new Uint8Array(data.length);
+    let prev = this._hexToBytes(ivHex);
+    for (let i = 0; i < data.length; i += 16) {
+      const chunk = data.subarray(i, i + 16);
+      const dec = this._aesDecBlock(chunk, rk);
+      for (let j = 0; j < 16; j++) out[i + j] = dec[j] ^ prev[j];
+      prev = chunk;
+    }
+    const pad = out[out.length - 1];
+    if (pad < 1 || pad > 16) return "";
+    return this._utf8String(out.subarray(0, out.length - pad));
   }
 
   _readQuotedJsLiteral(str, startQuoteIdx) {
@@ -319,12 +532,23 @@ class DefaultExtension extends MProvider {
     return results;
   }
 
-  async _parseHlsVariants(masterUrl, headers, prefix) {
+  async _wrapProxyIfDisguised(streamUrl, headers) {
+    if (typeof createHlsProxyUrl === "function") {
+      try {
+        const proxied = await createHlsProxyUrl(streamUrl, headers || {});
+        if (proxied && proxied.length > 0) return proxied;
+      } catch (_) {}
+    }
+    return streamUrl;
+  }
+
+  async _parseHlsVariants(masterUrl, headers, prefix, forceMaster = false) {
     const out = [];
     try {
-      const res = await this.client.get(masterUrl, headers);
+      const res = await this.embedClient.get(masterUrl, headers);
       const body = res && res.body ? res.body : "";
-      if (body.includes("#EXT-X-STREAM-INF:")) {
+      const hasSeparateAudio = body.includes("#EXT-X-MEDIA:TYPE=AUDIO");
+      if (!forceMaster && !hasSeparateAudio && body.includes("#EXT-X-STREAM-INF:")) {
         const lastSlash = masterUrl.lastIndexOf("/");
         const base = lastSlash !== -1 ? masterUrl.slice(0, lastSlash + 1) : `${masterUrl}/`;
         const blocks = body.split("#EXT-X-STREAM-INF:").slice(1);
@@ -356,8 +580,11 @@ class DefaultExtension extends MProvider {
       // Fall back to master playlist URL below
     }
     if (out.length === 0) {
+      const finalUrl = forceMaster || !/\.m3u8(\?|$)/i.test(masterUrl)
+        ? await this._wrapProxyIfDisguised(masterUrl, headers)
+        : masterUrl;
       out.push({
-        url: masterUrl,
+        url: finalUrl,
         originalUrl: masterUrl,
         quality: `${prefix} - Auto`,
         headers
@@ -366,23 +593,183 @@ class DefaultExtension extends MProvider {
     return out;
   }
 
+  async _resolveVsEmbed(embedUrl, label, ua) {
+    const videos = [];
+    try {
+      const origin = this._originOf(embedUrl);
+      const host = this._hostOf(embedUrl);
+      const cleanPath = embedUrl.split("?")[0].replace(/\/+$/, "");
+      const code = cleanPath.split("/").pop();
+      if (!code || !host) return [];
+
+      const cHex = this._aesCbcEncryptHex(code, this._vsKeyHex(), this._vsIvHex(host));
+      const trackUrl = `${origin}/api/stream/tracking?c=${cHex}&ld=1&transport=body`;
+      const res = await this.embedClient.get(trackUrl, {
+        "User-Agent": ua,
+        Referer: embedUrl
+      });
+
+      let encrypted = this._headerCI(res && res.headers, "x-tracking");
+      if (!encrypted && res && res.body) {
+        try {
+          const parsedBody = JSON.parse(res.body);
+          encrypted = parsedBody.tracking || parsedBody.data || "";
+        } catch (_) {}
+      }
+      if (!encrypted) return [];
+
+      const decrypted = this._aesCbcDecryptHex(encrypted.trim(), this._vsKeyHex(), this._vsIvHex(host));
+      if (!decrypted) return [];
+
+      const payload = JSON.parse(decrypted);
+      const streamObj = payload && (payload.stream || payload);
+      if (!streamObj || typeof streamObj !== "object") return [];
+
+      const streamHeaders = {
+        "User-Agent": ua,
+        Origin: origin,
+        Referer: `${origin}/`
+      };
+
+      const candidates = [
+        [streamObj.hls, `${label} (VsEmbed) - HLS`],
+        [streamObj.tiktok, `${label} (VsEmbed) - Mirror`],
+        [streamObj.tiktok_alt, `${label} (VsEmbed) - Alt`]
+      ];
+
+      for (const [rawUrl, qLabel] of candidates) {
+        if (!rawUrl || typeof rawUrl !== "string") continue;
+        const abs = this._absUrl(rawUrl, origin);
+        const proxied = await this._wrapProxyIfDisguised(abs, streamHeaders);
+        videos.push({
+          url: proxied,
+          originalUrl: abs,
+          quality: qLabel,
+          headers: streamHeaders
+        });
+      }
+
+      if (streamObj.direct && typeof streamObj.direct === "string") {
+        const abs = this._absUrl(streamObj.direct, origin);
+        videos.push({
+          url: abs,
+          originalUrl: abs,
+          quality: `${label} (VsEmbed) - MP4`,
+          headers: streamHeaders
+        });
+      }
+    } catch (_) {}
+    return videos;
+  }
+
+  async _resolveEmbedOrigin(embedUrl, label, pageUrl, ua) {
+    try {
+      const origin = this._originOf(embedUrl);
+      const res1 = await this.embedClient.get(embedUrl, {
+        "User-Agent": ua,
+        Referer: `${this.getBaseUrl()}/`
+      });
+      const html1 = (res1 && res1.body) || "";
+      const m1 = html1.match(/<script[^>]*id=["']so-play["'][^>]*>([\s\S]*?)<\/script>/i);
+      if (!m1) return [];
+
+      let data = JSON.parse(m1[1]).data;
+      if (data && !data.hls && !data.mp4 && data.ad && data.file_code) {
+        const qs = `ref=${encodeURIComponent(pageUrl || `${this.getBaseUrl()}/`)}&ad=${encodeURIComponent(data.ad)}`;
+        const step2Url = `${origin}/e/${encodeURIComponent(data.file_code)}?${qs}`;
+        const res2 = await this.embedClient.get(step2Url, {
+          "User-Agent": ua,
+          Referer: embedUrl
+        });
+        const html2 = (res2 && res2.body) || "";
+        const m2 = html2.match(/<script[^>]*id=["']so-play["'][^>]*>([\s\S]*?)<\/script>/i);
+        if (m2) {
+          data = JSON.parse(m2[1]).data || data;
+        }
+      }
+      if (!data) return [];
+
+      // Keep SO segment headers free of Origin/Referer so Googleusercontent does not return 429
+      const cdnHeaders = { "User-Agent": ua };
+      const out = [];
+      if (data.hls) {
+        const proxied = await this._wrapProxyIfDisguised(data.hls, cdnHeaders);
+        out.push({
+          url: proxied,
+          originalUrl: data.hls,
+          quality: `${label} (EmbedOrigin) - HLS`,
+          headers: cdnHeaders
+        });
+      }
+      if (data.mp4) {
+        out.push({
+          url: data.mp4,
+          originalUrl: data.mp4,
+          quality: `${label} (EmbedOrigin) - MP4`,
+          headers: cdnHeaders
+        });
+      }
+      return out;
+    } catch (_) {
+      return [];
+    }
+  }
+
+  async _resolveStreamTape(embedUrl, label, ua) {
+    try {
+      const parts = embedUrl.split("/");
+      const normalized = embedUrl.startsWith("https://streamtape.com/e/")
+        ? embedUrl
+        : parts[4]
+          ? `https://streamtape.com/e/${parts[4]}`
+          : embedUrl;
+      const res = await this.embedClient.get(normalized, {
+        "User-Agent": ua,
+        Referer: `${this.getBaseUrl()}/`
+      });
+      const body = (res && res.body) || "";
+      const marker = "document.getElementById('robotlink')";
+      const idx = body.indexOf(marker);
+      if (idx !== -1) {
+        const line = body.slice(idx);
+        const rawFirst = line.substringAfter(`${marker}.innerHTML = '`).substringBefore("'");
+        const rawSecond = line.substringAfter("+ ('xcd").substringBefore("'");
+        if (rawFirst && rawSecond) {
+          const videoUrl = `https:${rawFirst}${rawSecond}`;
+          return [
+            {
+              url: videoUrl,
+              originalUrl: videoUrl,
+              quality: `${label} (StreamTape)`,
+              headers: { "User-Agent": ua }
+            }
+          ];
+        }
+      }
+    } catch (_) {}
+    return [];
+  }
+
   async _resolveEmbed(embedUrl, label, pageUrl) {
     const lower = embedUrl.toLowerCase();
     const embedOrigin = this._originOf(embedUrl);
+    const ua = this.getHeaders(pageUrl)["User-Agent"];
     const embedHeaders = {
-      "User-Agent": this.getHeaders(pageUrl)["User-Agent"],
+      "User-Agent": ua,
       Referer: `${this.getBaseUrl()}/`
-    };
-    const streamHeaders = {
-      "User-Agent": embedHeaders["User-Agent"],
-      Origin: embedOrigin,
-      Referer: `${embedOrigin}/`
     };
 
     try {
+      if (lower.includes("vsembed")) {
+        return await this._resolveVsEmbed(embedUrl, label, ua);
+      }
+
+      if (lower.includes("embedorigin") || lower.includes("streamorigin")) {
+        return await this._resolveEmbedOrigin(embedUrl, label, pageUrl, ua);
+      }
+
       if (lower.includes("streamtape")) {
-        const stVideos = await streamTapeExtractor(embedUrl, `${label} - StreamTape`);
-        if (Array.isArray(stVideos) && stVideos.length > 0) return stVideos;
+        return await this._resolveStreamTape(embedUrl, label, ua);
       }
 
       if (lower.includes("voe.")) {
@@ -405,11 +792,11 @@ class DefaultExtension extends MProvider {
         if (Array.isArray(mp4Videos) && mp4Videos.length > 0) return mp4Videos;
       }
 
-      const res = await this.client.get(embedUrl, embedHeaders);
+      const res = await this.embedClient.get(embedUrl, embedHeaders);
       const html = res && res.body ? res.body : "";
       const finalOrigin = this._originOf((res.request && res.request.url) || embedUrl) || embedOrigin;
       const finalHeaders = {
-        "User-Agent": embedHeaders["User-Agent"],
+        "User-Agent": ua,
         Origin: finalOrigin,
         Referer: `${finalOrigin}/`
       };
@@ -468,8 +855,20 @@ class DefaultExtension extends MProvider {
     const host = m[1].toLowerCase();
     if (host.includes("lplaygo") || host.includes("luplaylu") || host.includes("lulu")) return "LuluStream";
     if (host.includes("minochinos") || host.includes("vidhide") || host.includes("iplayerhls")) return "VidHide";
+    if (host.includes("vsembed")) return "VsEmbed";
+    if (host.includes("embedorigin") || host.includes("streamorigin")) return "EmbedOrigin";
     if (host.includes("streamtape")) return "StreamTape";
     return host.split(".")[0];
+  }
+
+  _priorityRank(url) {
+    const lower = url.toLowerCase();
+    if (lower.includes("lplaygo") || lower.includes("luplaylu") || lower.includes("lulu")) return 0;
+    if (lower.includes("minochinos") || lower.includes("vidhide") || lower.includes("iplayerhls")) return 1;
+    if (lower.includes("vsembed")) return 2;
+    if (lower.includes("embedorigin") || lower.includes("streamorigin")) return 3;
+    if (lower.includes("streamtape")) return 4;
+    return 5;
   }
 
   async getVideoList(url) {
@@ -511,10 +910,17 @@ class DefaultExtension extends MProvider {
       }
     }
 
+    embeds.sort((a, b) => this._priorityRank(a.url) - this._priorityRank(b.url));
+
+    const resolvedLists = await Promise.all(
+      embeds.map((embed) => this._resolveEmbed(embed.url, embed.label, pageUrl).catch(() => []))
+    );
+
     const videos = [];
     const seenUrls = new Set();
-    for (const embed of embeds) {
-      const resolved = await this._resolveEmbed(embed.url, embed.label, pageUrl);
+    for (let i = 0; i < embeds.length; i++) {
+      const embed = embeds[i];
+      const resolved = resolvedLists[i] || [];
       for (const v of resolved) {
         if (v && v.url && !seenUrls.has(v.url)) {
           seenUrls.add(v.url);

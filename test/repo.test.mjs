@@ -310,3 +310,71 @@ test("popjav.js parses listings, detail metadata, and packed embed servers clean
   assert.equal(videos[0].url, "https://cdn.example.org/720p/index.m3u8");
   assert.equal(videos[0].quality, "LU (LuluStream) - 720p");
 });
+
+test("popjav.js resolves VsEmbed (VS) AES tracking and EmbedOrigin (SO) servers in parallel", async () => {
+  const popjavPath = path.join(ROOT_DIR, "javascript", "anime", "src", "all", "popjav.js");
+  const code = fs.readFileSync(popjavPath, "utf8");
+
+  class MinimalDoc {
+    constructor(html) { this.html = String(html || ""); }
+    selectFirst(sel) {
+      if (sel === "#iframe iframe") return { attr: () => "" };
+      return { text: "", getHref: "", getSrc: "", attr: () => "" };
+    }
+    select(sel) {
+      if (sel === "#e1 span") {
+        return [
+          { className: "e1s1", text: "SO", attr: () => "e1s1" },
+          { className: "e1s2", text: "VS", attr: () => "e1s2" },
+        ];
+      }
+      return [];
+    }
+  }
+
+  const packedPost = `eval(function(p,a,c,k,e,d){while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+c+'\\\\b','g'),k[c])}}return p}('0 1=\\'<2 3="4://5.6/e/7"></2>\\';0 8=\\'<2 3="4://9.a/7"></2>\\';',11,11,'var|e1s1|iframe|src|https|embedorigin|cc|abc123|e1s2|vsembed|com'.split('|'),0,{}))`;
+  const postHtml = `<script>${packedPost}</script>`;
+
+  const soInitialHtml = `<script id="so-play" type="application/json">${JSON.stringify({ data: { file_code: "abc123", ad: "tok123", hls: "", mp4: "" } })}</script>`;
+  const soStep2Html = `<script id="so-play" type="application/json">${JSON.stringify({ data: { file_code: "abc123", hls: "https://cdn.so.example/master.m3u8", mp4: "" } })}</script>`;
+
+  // Pre-seed extension instance to compute a matching encrypted x-tracking payload using its own AES helper
+  const seed = loadJsExtension(code, "popjav.js", { Document: MinimalDoc }).extension;
+  const expectedTrackingJson = JSON.stringify({
+    stream: {
+      hls: "https://cdn.vs.example/play/master.txt",
+      tiktok: "https://vsembed.com/e/tok/master.txt",
+    },
+  });
+  const encryptedHeader = seed._aesCbcEncryptHex(
+    expectedTrackingJson,
+    seed._vsKeyHex(),
+    seed._vsIvHex("vsembed.com"),
+  );
+
+  const { extension } = loadJsExtension(code, "popjav.js", {
+    Document: MinimalDoc,
+    http: async (_method, url) => {
+      if (url.includes("embedorigin.cc/e/abc123?ref=")) {
+        return { statusCode: 200, body: soStep2Html, headers: {}, request: { url } };
+      }
+      if (url.includes("embedorigin.cc/e/abc123")) {
+        return { statusCode: 200, body: soInitialHtml, headers: {}, request: { url } };
+      }
+      if (url.includes("vsembed.com/api/stream/tracking")) {
+        return { statusCode: 204, body: "", headers: { "X-Tracking": encryptedHeader }, request: { url } };
+      }
+      return { statusCode: 200, body: postHtml, headers: {}, request: { url } };
+    },
+  });
+
+  const videos = await extension.getVideoList("https://popjav.in/censored/pp-demo/#ep=e1");
+  assert.equal(videos.length, 3);
+  assert.equal(videos[0].quality, "VS (VsEmbed) - HLS");
+  assert.equal(videos[0].url, "https://cdn.vs.example/play/master.txt");
+  assert.equal(videos[1].quality, "VS (VsEmbed) - Mirror");
+  assert.equal(videos[2].quality, "SO (EmbedOrigin) - HLS");
+  assert.equal(videos[2].url, "https://cdn.so.example/master.m3u8");
+  assert.equal(videos[2].headers.Origin, undefined);
+  assert.equal(videos[2].headers.Referer, undefined);
+});
