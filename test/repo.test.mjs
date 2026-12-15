@@ -164,3 +164,149 @@ test("template_anime.js executes scraping lifecycle cleanly in sandbox", async (
 
   assert.ok(requestedUrls.length >= 3);
 });
+
+test("popjav.js parses listings, detail metadata, and packed embed servers cleanly", async () => {
+  const popjavPath = path.join(ROOT_DIR, "javascript", "anime", "src", "all", "popjav.js");
+  const code = fs.readFileSync(popjavPath, "utf8");
+
+  const decodeAttr = (s = "") => s.replace(/&amp;/g, "&").replace(/&quot;/g, '"');
+  const parseAttr = (tag, attr) => {
+    const m = tag.match(new RegExp(`\\b${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+    return decodeAttr((m && (m[1] ?? m[2])) || "");
+  };
+  const makeEl = (html = "") => {
+    const open = (html.match(/^<[^>]+>/) || [""])[0];
+    return {
+      text: html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+      className: parseAttr(open, "class"),
+      getHref: parseAttr(open, "href"),
+      getSrc: parseAttr(open, "src") || parseAttr(open, "data-src"),
+      attr: (name) => parseAttr(open, name),
+      selectFirst(sel) {
+        return this.select(sel)[0] || makeEl("");
+      },
+      select(sel) {
+        if (sel === ".post-list-image img, img") {
+          const m = html.match(/<img\b[^>]*>/i);
+          return m ? [makeEl(m[0])] : [];
+        }
+        if (sel === "span") {
+          const spans = [...html.matchAll(/<span\b[^>]*>[\s\S]*?<\/span>/gi)];
+          return spans.length ? [makeEl(spans[spans.length - 1][0])] : [];
+        }
+        return [];
+      },
+    };
+  };
+
+  class MockPopJavDoc {
+    constructor(html) {
+      this.html = String(html || "");
+    }
+    selectFirst(sel) {
+      return this.select(sel)[0] || makeEl("");
+    }
+    select(sel) {
+      if (sel === ".post-list a") {
+        const box = this.html.match(/<div class="post-list">([\s\S]*?)<\/div>\s*<div class="wp-pagenavi"/i);
+        if (!box) return [];
+        return [...box[1].matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gi)].map((m) => makeEl(m[0]));
+      }
+      if (sel === "a.nextpostslink, a[rel=next]") {
+        const m = this.html.match(/<a\b[^>]*rel=["']next["'][^>]*>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#post-data h1" || sel === "h1") {
+        const m = this.html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#player #iframe img, #iframe img") {
+        const m = this.html.match(/<div id="iframe">([\s\S]*?)<\/div>/i);
+        const img = m && m[1].match(/<img\b[^>]*>/i);
+        return img ? [makeEl(img[0])] : [];
+      }
+      if (sel === ".fav-toggle") {
+        const m = this.html.match(/<a[^>]*class="fav-toggle"[^>]*>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#post-content") {
+        const m = this.html.match(/<div id="post-content">[\s\S]*?<\/div>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#post-duration") {
+        const m = this.html.match(/<div id="post-duration">[\s\S]*?<\/div>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#post-tag a") {
+        const box = this.html.match(/<div id="post-tag">([\s\S]*?)<\/div>/i);
+        return box ? [...box[1].matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gi)].map((m) => makeEl(m[0])) : [];
+      }
+      if (sel === "#server > div[id]") {
+        const box = this.html.match(/<div id="server">([\s\S]*?)<\/div>\s*<div id="download"/i);
+        return box ? [...box[1].matchAll(/<div id="[^"]+"[^>]*>[\s\S]*?<\/div>/gi)].map((m) => makeEl(m[0])) : [];
+      }
+      if (sel === "#e1 span") {
+        const box = this.html.match(/<div id="e1"[^>]*>([\s\S]*?)<\/div>/i);
+        return box ? [...box[1].matchAll(/<span\b[^>]*>[\s\S]*?<\/span>/gi)].map((m) => makeEl(m[0])) : [];
+      }
+      return [];
+    }
+  }
+
+  const listHtml = `
+    <div class="post-list">
+      <a href="https://popjav.in/censored/pp-demo-001/"><div class="post-list-image"><img src="https://img.example.com/demo1.jpg" alt="DEMO-001" /><div class="post-list-duration">120min.</div></div><span>DEMO-001 Sample Title</span></a>
+    </div>
+    <div class="wp-pagenavi"><a class="nextpostslink" rel="next" href="https://popjav.in/search/%20/page/2/">›</a></div>
+  `;
+
+  // Simple Dean Edwards payload defining e1s1 with LuluStream embed
+  const packedPostScript = `eval(function(p,a,c,k,e,d){while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+c+'\\\\b','g'),k[c])}}return p}('0 1=\\'<2 3="4://5.6/e/7"></2>\\';',8,8,'var|e1s1|iframe|src|https|lplaygo|com|abc123'.split('|'),0,{}))`;
+  const detailHtml = `
+    <div id="post-data">
+      <div id="player"><div id="iframe"><img src="https://img.example.com/demo1.jpg" /></div></div>
+      <div id="episode"><div class="tab"><span class="e1s1">1</span></div></div>
+      <div id="server"><div id="e1" class="tab"><span class="e1s1">LU</span></div></div>
+      <div id="download"></div>
+      <script>${packedPostScript}</script>
+      <h1>DEMO-001 Sample Title</h1>
+      <div id="post-content">Sample synopsis</div>
+      <div id="post-duration">120min.</div>
+      <div id="post-tag"><a href="https://popjav.in/censored/">CENSORED</a><a href="https://popjav.in/models/demo-model/">Demo Model</a></div>
+    </div>
+  `;
+  const luluEmbedHtml = `<script>eval(function(p,a,c,k,e,d){while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+c+'\\\\b','g'),k[c])}}return p}('0:[{1:"2://3.4/5.6"}];',7,7,'sources|file|https|cdn.example|org|master|m3u8'.split('|'),0,{}))</script>`;
+  const masterM3u8 = `#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720\nhttps://cdn.example.org/720p/index.m3u8\n`;
+
+  const requested = [];
+  const { sources, extension } = loadJsExtension(code, "popjav.js", {
+    Document: MockPopJavDoc,
+    http: async (_method, url) => {
+      requested.push(url);
+      if (url.includes("/censored/pp-demo-001/")) return { statusCode: 200, body: detailHtml, headers: {}, request: { url } };
+      if (url.includes("lplaygo.com")) return { statusCode: 200, body: luluEmbedHtml, headers: {}, request: { url: "https://luplaylu.com/e/abc123" } };
+      if (url.includes("master.m3u8")) return { statusCode: 200, body: masterM3u8, headers: {}, request: { url } };
+      return { statusCode: 200, body: listHtml, headers: {}, request: { url } };
+    },
+  });
+
+  assert.equal(sources[0].isNsfw, true);
+  assert.equal(sources[0].itemType, ITEM_TYPE.anime);
+  assert.equal(sources[0].lang, "all");
+
+  const searchRes = await extension.search("demo", 1, []);
+  assert.equal(searchRes.list.length, 1);
+  assert.equal(searchRes.hasNextPage, true);
+  assert.ok(requested.some((u) => u.includes("/search/demo/")));
+
+  const detail = await extension.getDetail("https://popjav.in/censored/pp-demo-001/");
+  assert.equal(detail.name, "DEMO-001 Sample Title");
+  assert.equal(detail.author, "Demo Model");
+  assert.deepEqual([...detail.genre], ["CENSORED"]);
+  assert.equal(detail.episodes.length, 1);
+
+  const videos = await extension.getVideoList(detail.episodes[0].url);
+  assert.equal(videos.length, 1);
+  assert.equal(videos[0].url, "https://cdn.example.org/720p/index.m3u8");
+  assert.equal(videos[0].quality, "LU (LuluStream) - 720p");
+});
