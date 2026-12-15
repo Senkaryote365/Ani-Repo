@@ -8,27 +8,27 @@ Add any of the following URLs inside **Settings -> Browse -> Anime Repositories*
 
 - **Main branch (`anime_index.json`):**
   ```text
-  https://raw.githubusercontent.com/Creative-ship365/ayomi-extensions/main/anime_index.json
+  https://raw.githubusercontent.com/Senkaryote365/Ani-Repo/main/anime_index.json
   ```
 - **Minified Tachiyomi-style index (`repo` branch):**
   ```text
-  https://raw.githubusercontent.com/Creative-ship365/ayomi-extensions/repo/index.min.json
+  https://raw.githubusercontent.com/Senkaryote365/Ani-Repo/repo/index.min.json
   ```
 - **GitHub Pages storefront (once Pages is enabled):**
   ```text
-  https://Creative-ship365.github.io/ayomi-extensions
+  https://Senkaryote365.github.io/Ani-Repo
   ```
 
 > One-click deep links (works on devices with Ayomi or Mangayomi installed):
-> - [Add to Ayomi](ayomi://add-repo?repo_name=Ayomi+Anime+Extensions&repo_url=https%3A%2F%2Fgithub.com%2FCreative-ship365%2Fayomi-extensions&anime_url=https%3A%2F%2Fraw.githubusercontent.com%2FCreative-ship365%2Fayomi-extensions%2Fmain%2Fanime_index.json)
-> - [Add to Mangayomi](mangayomi://add-repo?repo_name=Ayomi+Anime+Extensions&repo_url=https%3A%2F%2Fgithub.com%2FCreative-ship365%2Fayomi-extensions&anime_url=https%3A%2F%2Fraw.githubusercontent.com%2FCreative-ship365%2Fayomi-extensions%2Fmain%2Fanime_index.json)
+> - [Add to Ayomi](ayomi://add-repo?repo_name=Ayomi+Anime+Extensions&repo_url=https%3A%2F%2Fgithub.com%2FSenkaryote365%2FAni-Repo&anime_url=https%3A%2F%2Fraw.githubusercontent.com%2FSenkaryote365%2FAni-Repo%2Fmain%2Fanime_index.json)
+> - [Add to Mangayomi](mangayomi://add-repo?repo_name=Ayomi+Anime+Extensions&repo_url=https%3A%2F%2Fgithub.com%2FSenkaryote365%2FAni-Repo&anime_url=https%3A%2F%2Fraw.githubusercontent.com%2FSenkaryote365%2FAni-Repo%2Fmain%2Fanime_index.json)
 
 ---
 
 ## Repository Structure
 
 ```text
-ayomi-extensions/
+Ani-Repo/
 ├── .github/workflows/build-repo.yml   # Validates extensions, rebuilds indexes, publishes `repo` branch & Pages
 ├── javascript/
 │   ├── anime/src/<lang>/<slug>.js     # Anime extensions (`mangayomiSources` + `DefaultExtension extends MProvider`)
@@ -79,7 +79,7 @@ Requires **Node.js 20+** (no `npm install` or external packages needed).
 ## Uploading to GitHub
 
 1. Update `repo.config.json` if you use a different GitHub username or repository name, then run `npm run build`.
-2. Create a new public repository on GitHub (e.g. `ayomi-extensions`, empty without README/license).
+2. Create a new public repository on GitHub (e.g. `Ani-Repo`, empty without README/license).
 3. Connect and push `main`:
    ```bash
    git remote add origin https://github.com/<your-username>/<your-repo>.git
