@@ -9,7 +9,7 @@ const mangayomiSources = [
     itemType: 1,
     sourceCodeLanguage: 1,
     isManga: false,
-    version: "0.0.4",
+    version: "0.0.5",
     appMinVerReq: "0.5.0",
     isNsfw: true,
     hasCloudflare: true,
@@ -45,7 +45,9 @@ class DefaultExtension extends MProvider {
     super();
     this.client = new Client({ timeout: 12, connectTimeout: 6 });
     this.embedClient = new Client({ timeout: 6, connectTimeout: 4 });
+    this.translateClient = new Client({ timeout: 5, connectTimeout: 3 });
     this.preferences = new SharedPreferences();
+    this._translationCache = new Map();
   }
 
   get supportsLatest() {
@@ -342,7 +344,253 @@ class DefaultExtension extends MProvider {
     }
   }
 
-  _parsePostList(html, baseUrl) {
+  _hasJapanese(text) {
+    return /[\u3040-\u309F\u30A0-\u30FF\uFF65-\uFF9F\u3400-\u4DBF\u4E00-\u9FFF]/.test(String(text || ""));
+  }
+
+  _shouldTranslateToEnglish() {
+    try {
+      const val = this.preferences.get("translate_to_english");
+      if (typeof val === "boolean") return val;
+      if (val === undefined || val === null) return false;
+      return String(val).trim().toLowerCase() === "true";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  _cacheTranslation(key, value) {
+    if (!key || !value) return;
+    if (this._translationCache.size >= 500) {
+      const oldestKey = this._translationCache.keys().next().value;
+      if (oldestKey !== undefined) {
+        this._translationCache.delete(oldestKey);
+      }
+    }
+    this._translationCache.set(key, value);
+  }
+
+  _splitCodePrefix(text) {
+    const normalized = String(text || "").trim();
+    const m = normalized.match(
+      /^((?:FC2(?:-PPV)?-\d+|[A-Z0-9]{2,10}-\d{2,7}(?:[-_]\d{2,5})?|\d{6}[_-]\d{2,5})(?:\s*[-–:|]\s*|\s+))(.+)$/i
+    );
+    if (!m || !this._hasJapanese(m[2])) {
+      return { prefix: "", body: normalized };
+    }
+    return { prefix: m[1], body: m[2].trim() };
+  }
+
+  _splitOversizedSegment(text, maxEncodedLen) {
+    const out = [];
+    let current = "";
+    const pushCurrent = () => {
+      if (current) {
+        out.push(current);
+        current = "";
+      }
+    };
+
+    const chars = Array.from(String(text || ""));
+    for (let i = 0; i < chars.length; i++) {
+      const ch = chars[i];
+      const next = current + ch;
+      if (encodeURIComponent(next).length > maxEncodedLen) {
+        pushCurrent();
+      }
+      current += ch;
+      if ((ch === "。" || ch === "！" || ch === "？" || ch === "." || ch === "!" || ch === "?") && current.length > 0) {
+        // Prefer breaking naturally at sentence endings once past half budget
+        if (encodeURIComponent(current).length >= maxEncodedLen * 0.5) {
+          pushCurrent();
+        }
+      }
+    }
+    pushCurrent();
+    return out;
+  }
+
+  async _requestTranslateRaw(text) {
+    if (!text) return { ok: false, translated: "" };
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=en&dt=t&q=${encodeURIComponent(text)}`;
+    const headers = {
+      Accept: "application/json,text/plain,*/*",
+      "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"
+    };
+    try {
+      const res = await this.translateClient.get(url, headers);
+      if (!res || res.statusCode < 200 || res.statusCode >= 300 || !res.body) {
+        return { ok: false, translated: "" };
+      }
+      const data = typeof res.body === "string" ? JSON.parse(res.body) : res.body;
+      if (!Array.isArray(data) || !Array.isArray(data[0])) {
+        return { ok: false, translated: "" };
+      }
+      const parts = [];
+      for (const seg of data[0]) {
+        if (Array.isArray(seg) && typeof seg[0] === "string") {
+          parts.push(seg[0]);
+        }
+      }
+      const translated = parts.join("").trim();
+      return { ok: Boolean(translated), translated };
+    } catch (_) {
+      return { ok: false, translated: "" };
+    }
+  }
+
+  async _translateSingle(text) {
+    const raw = String(text || "");
+    if (!raw || !this._hasJapanese(raw)) return raw;
+    if (this._translationCache.has(raw)) {
+      return this._translationCache.get(raw);
+    }
+    const maxEncodedLen = 1400;
+    if (encodeURIComponent(raw).length <= maxEncodedLen) {
+      const res = await this._requestTranslateRaw(raw);
+      if (res.ok && res.translated) {
+        this._cacheTranslation(raw, res.translated);
+        return res.translated;
+      }
+      return raw;
+    }
+
+    const lines = raw.split(/\r?\n/);
+    const translatedLines = [];
+    for (const line of lines) {
+      if (!line.trim() || !this._hasJapanese(line)) {
+        translatedLines.push(line);
+        continue;
+      }
+      if (encodeURIComponent(line).length <= maxEncodedLen) {
+        const res = await this._requestTranslateRaw(line);
+        translatedLines.push(res.ok && res.translated ? res.translated : line);
+        continue;
+      }
+      const segments = this._splitOversizedSegment(line, maxEncodedLen);
+      const outSegs = [];
+      for (let i = 0; i < segments.length; i += 4) {
+        const wave = segments.slice(i, i + 4);
+        const results = await Promise.all(wave.map((seg) => this._requestTranslateRaw(seg)));
+        for (let j = 0; j < wave.length; j++) {
+          const r = results[j];
+          outSegs.push(r.ok && r.translated ? r.translated : wave[j]);
+        }
+      }
+      translatedLines.push(outSegs.join(" "));
+    }
+
+    const combined = translatedLines.join("\n").trim();
+    if (combined && combined !== raw) {
+      this._cacheTranslation(raw, combined);
+      return combined;
+    }
+    return raw;
+  }
+
+  async _translateMany(items) {
+    const normalizedItems = items.map((entry) => {
+      const obj = typeof entry === "string" ? { text: entry, preserveCodePrefix: false } : (entry || {});
+      const raw = String(obj.text || "");
+      if (!raw || !this._hasJapanese(raw)) {
+        return { raw, prefix: "", transKey: "", needsTranslation: false };
+      }
+      const split = obj.preserveCodePrefix ? this._splitCodePrefix(raw) : { prefix: "", body: raw };
+      const body = split.body;
+      if (!body || !this._hasJapanese(body)) {
+        return { raw, prefix: "", transKey: "", needsTranslation: false };
+      }
+      const isMultiline = /[\r\n]/.test(body);
+      const transKey = isMultiline ? body : body.replace(/\s+/g, " ").trim();
+      return {
+        raw,
+        prefix: split.prefix,
+        transKey,
+        isMultiline,
+        needsTranslation: true
+      };
+    });
+
+    if (!this._shouldTranslateToEnglish()) {
+      return normalizedItems.map((p) => p.raw);
+    }
+
+    const singleLineQueue = [];
+    const singleItemKeys = [];
+    const seen = new Set();
+
+    for (const item of normalizedItems) {
+      if (!item.needsTranslation || this._translationCache.has(item.transKey) || seen.has(item.transKey)) {
+        continue;
+      }
+      seen.add(item.transKey);
+      if (item.isMultiline || encodeURIComponent(item.transKey).length > 1000) {
+        singleItemKeys.push(item.transKey);
+      } else {
+        singleLineQueue.push(item.transKey);
+      }
+    }
+
+    // Greedily pack short single-line strings into newline batches within safe GET URL limits
+    const batches = [];
+    let currentBatch = [];
+    for (const key of singleLineQueue) {
+      const candidate = currentBatch.concat([key]);
+      if (
+        currentBatch.length > 0 &&
+        (candidate.length > 10 || encodeURIComponent(candidate.join("\n")).length > 1400)
+      ) {
+        batches.push(currentBatch);
+        currentBatch = [key];
+      } else {
+        currentBatch = candidate;
+      }
+    }
+    if (currentBatch.length > 0) {
+      batches.push(currentBatch);
+    }
+
+    const tasks = [
+      ...batches.map((batch) => async () => {
+        if (batch.length === 1) {
+          const singleRes = await this._requestTranslateRaw(batch[0]);
+          if (singleRes.ok && singleRes.translated) {
+            this._cacheTranslation(batch[0], singleRes.translated.replace(/\s+/g, " ").trim());
+          }
+          return;
+        }
+        const batchRes = await this._requestTranslateRaw(batch.join("\n"));
+        if (!batchRes.ok || !batchRes.translated) {
+          return;
+        }
+        const lines = batchRes.translated.split(/\r?\n/).map((line) => line.replace(/\s+/g, " ").trim());
+        if (lines.length === batch.length && lines.every((line) => line.length > 0)) {
+          for (let i = 0; i < batch.length; i++) {
+            this._cacheTranslation(batch[i], lines[i]);
+          }
+          return;
+        }
+        // HTTP succeeded but Google Translate merged/split newlines: resolve batch items individually
+        for (let i = 0; i < batch.length; i += 4) {
+          await Promise.all(batch.slice(i, i + 4).map((item) => this._translateSingle(item)));
+        }
+      }),
+      ...singleItemKeys.map((key) => () => this._translateSingle(key))
+    ];
+
+    for (let i = 0; i < tasks.length; i += 4) {
+      await Promise.all(tasks.slice(i, i + 4).map((fn) => fn()));
+    }
+
+    return normalizedItems.map((p) => {
+      if (!p.needsTranslation) return p.raw;
+      const translated = this._translationCache.get(p.transKey);
+      if (!translated) return p.raw;
+      return p.prefix ? `${p.prefix}${translated}` : translated;
+    });
+  }
+
+  async _parsePostList(html, baseUrl) {
     const doc = new Document(html);
     const list = [];
     const seenLinks = new Set();
@@ -364,6 +612,15 @@ class DefaultExtension extends MProvider {
       list.push({ name, link, imageUrl });
     }
 
+    if (list.length > 0 && this._shouldTranslateToEnglish()) {
+      const translatedNames = await this._translateMany(
+        list.map((item) => ({ text: item.name, preserveCodePrefix: true }))
+      );
+      for (let i = 0; i < list.length; i++) {
+        list[i].name = translatedNames[i];
+      }
+    }
+
     const nextHref = doc.selectFirst("a.nextpostslink, a[rel=next]").getHref;
     return {
       list,
@@ -378,14 +635,14 @@ class DefaultExtension extends MProvider {
     }
     const url = `${baseUrl}/popularity/`;
     const res = await this.client.get(url, this.getHeaders(url));
-    return this._parsePostList(res.body, baseUrl);
+    return await this._parsePostList(res.body, baseUrl);
   }
 
   async getLatestUpdates(page) {
     const baseUrl = this.getBaseUrl();
     const url = page > 1 ? `${baseUrl}/search/%20/page/${page}/` : `${baseUrl}/search/%20/`;
     const res = await this.client.get(url, this.getHeaders(url));
-    return this._parsePostList(res.body, baseUrl);
+    return await this._parsePostList(res.body, baseUrl);
   }
 
   async search(query, page, filters) {
@@ -419,7 +676,7 @@ class DefaultExtension extends MProvider {
     }
 
     const res = await this.client.get(url, this.getHeaders(url));
-    return this._parsePostList(res.body, baseUrl);
+    return await this._parsePostList(res.body, baseUrl);
   }
 
   async getDetail(url) {
@@ -428,7 +685,7 @@ class DefaultExtension extends MProvider {
     const res = await this.client.get(fullUrl, this.getHeaders(fullUrl));
     const doc = new Document(res.body);
 
-    const name = (
+    let name = (
       doc.selectFirst("#post-data h1").text.trim() ||
       doc.selectFirst("h1").text.trim() ||
       doc.selectFirst(".fav-toggle").attr("data-title").trim()
@@ -439,14 +696,11 @@ class DefaultExtension extends MProvider {
       doc.selectFirst(".fav-toggle").attr("data-thumbnail");
     const imageUrl = this._absUrl(rawThumb, baseUrl);
 
-    const bodyText = doc.selectFirst("#post-content").text.trim();
-    const durationText = doc.selectFirst("#post-duration").text.trim();
-    const description = [bodyText, durationText ? `Duration: ${durationText}` : ""]
-      .filter(Boolean)
-      .join("\n\n");
+    let bodyText = doc.selectFirst("#post-content").text.trim();
+    let durationText = doc.selectFirst("#post-duration").text.trim();
 
-    const genre = [];
-    const authors = [];
+    let genre = [];
+    let authors = [];
     for (const tagEl of doc.select("#post-tag a")) {
       const label = tagEl.text.trim();
       const href = tagEl.getHref || tagEl.attr("href");
@@ -495,6 +749,32 @@ class DefaultExtension extends MProvider {
         });
       }
     }
+
+    if (this._shouldTranslateToEnglish()) {
+      const epNamesOffset = 3 + authors.length + genre.length;
+      const batchInput = [
+        { text: name, preserveCodePrefix: true },
+        { text: bodyText, preserveCodePrefix: false },
+        { text: durationText, preserveCodePrefix: false },
+        ...authors.map((a) => ({ text: a, preserveCodePrefix: false })),
+        ...genre.map((g) => ({ text: g, preserveCodePrefix: false })),
+        ...episodes.map((ep) => ({ text: ep.name, preserveCodePrefix: false }))
+      ];
+      const translated = await this._translateMany(batchInput);
+      name = translated[0];
+      bodyText = translated[1];
+      durationText = translated[2];
+      authors = translated.slice(3, 3 + authors.length);
+      genre = translated.slice(3 + authors.length, epNamesOffset);
+      for (let i = 0; i < episodes.length; i++) {
+        episodes[i].name = translated[epNamesOffset + i];
+        episodes[i].duration = durationText;
+      }
+    }
+
+    const description = [bodyText, durationText ? `Duration: ${durationText}` : ""]
+      .filter(Boolean)
+      .join("\n\n");
 
     return {
       name,
@@ -1088,6 +1368,14 @@ class DefaultExtension extends MProvider {
           dialogTitle: "Base URL",
           dialogMessage: "Leave empty to use https://popjav.in",
           text: ""
+        }
+      },
+      {
+        key: "translate_to_english",
+        switchPreferenceCompat: {
+          title: "Translate to English",
+          summary: "Translate Japanese titles, descriptions, performers, and tags to English",
+          value: false
         }
       }
     ];

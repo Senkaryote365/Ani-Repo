@@ -500,3 +500,217 @@ test("popjav.js skips failing HTTP 502 VidHide hls2 mirror and promotes working 
   assert.ok(!videos.some((v) => v.originalUrl.includes("acek-cdn.com")), "Dead 502 hls2 URL should not be emitted");
   assert.equal(videos[0].originalUrl, "https://cdn.smartcheckout.shop/vid502/master.txt");
 });
+
+test("popjav.js optionally translates Japanese listings and detail metadata to English with caching and fallback", async () => {
+  const popjavPath = path.join(ROOT_DIR, "javascript", "anime", "src", "all", "popjav.js");
+  const code = fs.readFileSync(popjavPath, "utf8");
+
+  const decodeAttr = (s = "") => s.replace(/&amp;/g, "&").replace(/&quot;/g, '"');
+  const parseAttr = (tag, attr) => {
+    const m = tag.match(new RegExp(`\\b${attr}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i"));
+    return decodeAttr((m && (m[1] ?? m[2])) || "");
+  };
+  const makeEl = (html = "") => {
+    const open = (html.match(/^<[^>]+>/) || [""])[0];
+    return {
+      text: html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim(),
+      className: parseAttr(open, "class"),
+      getHref: parseAttr(open, "href"),
+      getSrc: parseAttr(open, "src") || parseAttr(open, "data-src"),
+      attr: (name) => parseAttr(open, name),
+      selectFirst(sel) {
+        return this.select(sel)[0] || makeEl("");
+      },
+      select(sel) {
+        if (sel === ".post-list-image img, img") {
+          const m = html.match(/<img\b[^>]*>/i);
+          return m ? [makeEl(m[0])] : [];
+        }
+        if (sel === "span") {
+          const spans = [...html.matchAll(/<span\b[^>]*>[\s\S]*?<\/span>/gi)];
+          return spans.length ? [makeEl(spans[spans.length - 1][0])] : [];
+        }
+        return [];
+      },
+    };
+  };
+
+  class TranslatePopJavDoc {
+    constructor(html) {
+      this.html = String(html || "");
+    }
+    selectFirst(sel) {
+      return this.select(sel)[0] || makeEl("");
+    }
+    select(sel) {
+      if (sel === ".post-list a") {
+        const box = this.html.match(/<div class="post-list">([\s\S]*?)<\/div>\s*<div class="wp-pagenavi"/i);
+        return box ? [...box[1].matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gi)].map((m) => makeEl(m[0])) : [];
+      }
+      if (sel === "a.nextpostslink, a[rel=next]") {
+        const m = this.html.match(/<a\b[^>]*rel=["']next["'][^>]*>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#post-data h1" || sel === "h1") {
+        const m = this.html.match(/<h1\b[^>]*>[\s\S]*?<\/h1>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#player #iframe img, #iframe img") {
+        const m = this.html.match(/<div id="iframe">([\s\S]*?)<\/div>/i);
+        const img = m && m[1].match(/<img\b[^>]*>/i);
+        return img ? [makeEl(img[0])] : [];
+      }
+      if (sel === "#post-content") {
+        const m = this.html.match(/<div id="post-content">[\s\S]*?<\/div>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#post-duration") {
+        const m = this.html.match(/<div id="post-duration">[\s\S]*?<\/div>/i);
+        return m ? [makeEl(m[0])] : [];
+      }
+      if (sel === "#post-tag a") {
+        const box = this.html.match(/<div id="post-tag">([\s\S]*?)<\/div>/i);
+        return box ? [...box[1].matchAll(/<a\b[^>]*>[\s\S]*?<\/a>/gi)].map((m) => makeEl(m[0])) : [];
+      }
+      if (sel === "#server > div[id]") {
+        const box = this.html.match(/<div id="server">([\s\S]*?)<\/div>\s*<div id="download"/i);
+        return box ? [...box[1].matchAll(/<div id="[^"]+"[^>]*>[\s\S]*?<\/div>/gi)].map((m) => makeEl(m[0])) : [];
+      }
+      return [];
+    }
+  }
+
+  const listHtml = `
+    <div class="post-list">
+      <a href="https://popjav.in/censored/ssis-123/"><div class="post-list-image"><img src="https://img.example.com/1.jpg" /></div><span>SSIS-123 美しい夜の物語</span></a>
+      <a href="https://popjav.in/fc2/fc2-999/"><div class="post-list-image"><img src="https://img.example.com/2.jpg" /></div><span>FC2-PPV-999999 素人限定配信</span></a>
+      <a href="https://popjav.in/censored/demo-001/"><div class="post-list-image"><img src="https://img.example.com/3.jpg" /></div><span>DEMO-001 English Only Title</span></a>
+    </div>
+    <div class="wp-pagenavi"></div>
+  `;
+
+  const detailHtml = `
+    <div id="post-data">
+      <div id="player"><div id="iframe"><img src="https://img.example.com/1.jpg" /></div></div>
+      <div id="server"><div id="e1" class="tab"></div></div>
+      <div id="download"></div>
+      <h1>SSIS-123 美しい夜の物語</h1>
+      <div id="post-content">日本語のあらすじ説明文です。</div>
+      <div id="post-duration">120分</div>
+      <div id="post-tag"><a href="https://popjav.in/models/actress/">三上悠亜</a><a href="https://popjav.in/tag/drama/">ドラマ</a><a href="https://popjav.in/censored/">HD</a></div>
+    </div>
+  `;
+
+  const dictionary = {
+    "美しい夜の物語": "Story of a Beautiful Night",
+    "素人限定配信": "Amateur Exclusive Stream",
+    "日本語のあらすじ説明文です。": "This is a Japanese synopsis.",
+    "120分": "120 min",
+    "三上悠亜": "Yua Mikami",
+    "ドラマ": "Drama",
+  };
+
+  // 1. Option exists and defaults to false; disabled state sends no translation requests
+  const offTranslateCalls = [];
+  const offExt = loadJsExtension(code, "popjav.js", {
+    Document: TranslatePopJavDoc,
+    http: async (_method, url) => {
+      if (url.includes("translate.googleapis.com")) {
+        offTranslateCalls.push(url);
+        return { statusCode: 500, body: "" };
+      }
+      return { statusCode: 200, body: url.includes("/ssis-123/") ? detailHtml : listHtml };
+    },
+  }).extension;
+
+  const prefs = [...offExt.getSourcePreferences()];
+  const translatePref = prefs.find((p) => p.key === "translate_to_english");
+  assert.ok(translatePref, "translate_to_english preference should be exposed");
+  assert.equal(translatePref.switchPreferenceCompat.value, false);
+
+  const offPopular = await offExt.getPopular(1);
+  assert.equal(offPopular.list[0].name, "SSIS-123 美しい夜の物語");
+  assert.equal(offTranslateCalls.length, 0);
+
+  // 2. Enabled translation translates Japanese fields cleanly, preserves codes, skips English, and caches hits
+  const translateCalls = [];
+  const enabledExt = loadJsExtension(code, "popjav.js", {
+    Document: TranslatePopJavDoc,
+    preferences: { translate_to_english: true },
+    http: async (_method, url) => {
+      if (url.includes("translate.googleapis.com")) {
+        const qMatch = url.match(/[?&]q=([^&]+)/);
+        const decoded = decodeURIComponent((qMatch && qMatch[1]) || "");
+        translateCalls.push(decoded);
+        const parts = decoded.split("\n");
+        const segments = parts.map((part, idx) => [
+          (dictionary[part] || part) + (idx < parts.length - 1 ? "\n" : ""),
+          part,
+        ]);
+        return { statusCode: 200, body: JSON.stringify([segments]) };
+      }
+      return { statusCode: 200, body: url.includes("/ssis-123/") ? detailHtml : listHtml };
+    },
+  }).extension;
+
+  const popRes = await enabledExt.getPopular(1);
+  assert.equal(popRes.list[0].name, "SSIS-123 Story of a Beautiful Night");
+  assert.equal(popRes.list[1].name, "FC2-PPV-999999 Amateur Exclusive Stream");
+  assert.equal(popRes.list[2].name, "DEMO-001 English Only Title");
+  assert.equal(translateCalls.length, 1, "Listing should batch unique Japanese titles into one request");
+
+  // Repeated getLatestUpdates with the same titles must hit the cache with zero new requests
+  const latestRes = await enabledExt.getLatestUpdates(1);
+  assert.equal(latestRes.list[0].name, "SSIS-123 Story of a Beautiful Night");
+  assert.equal(translateCalls.length, 1);
+
+  const detailRes = await enabledExt.getDetail("https://popjav.in/censored/ssis-123/");
+  assert.equal(detailRes.name, "SSIS-123 Story of a Beautiful Night");
+  assert.equal(detailRes.description, "This is a Japanese synopsis.\n\nDuration: 120 min");
+  assert.equal(detailRes.author, "Yua Mikami");
+  assert.deepEqual([...detailRes.genre], ["Drama", "HD"]);
+  assert.equal(detailRes.episodes.length, 1);
+
+  // 3. Batch newline mismatch falls back to per-item translation; network failures fall back to originals
+  let mismatchCount = 0;
+  const fallbackExt = loadJsExtension(code, "popjav.js", {
+    Document: TranslatePopJavDoc,
+    preferences: { translate_to_english: true },
+    http: async (_method, url) => {
+      if (url.includes("translate.googleapis.com")) {
+        const qMatch = url.match(/[?&]q=([^&]+)/);
+        const decoded = decodeURIComponent((qMatch && qMatch[1]) || "");
+        if (decoded.includes("\n")) {
+          mismatchCount++;
+          // Simulate merged/single-line batch output mismatching input count
+          return { statusCode: 200, body: JSON.stringify([[["Corrupted merged line"]]]) };
+        }
+        return {
+          statusCode: 200,
+          body: JSON.stringify([[[dictionary[decoded] || decoded, decoded]]]),
+        };
+      }
+      return { statusCode: 200, body: listHtml };
+    },
+  }).extension;
+
+  const fallbackRes = await fallbackExt.search("test", 1, []);
+  assert.equal(mismatchCount, 1);
+  assert.equal(fallbackRes.list[0].name, "SSIS-123 Story of a Beautiful Night");
+  assert.equal(fallbackRes.list[1].name, "FC2-PPV-999999 Amateur Exclusive Stream");
+
+  const offlineExt = loadJsExtension(code, "popjav.js", {
+    Document: TranslatePopJavDoc,
+    preferences: { translate_to_english: "true" },
+    http: async (_method, url) => {
+      if (url.includes("translate.googleapis.com")) {
+        throw new Error("Offline");
+      }
+      return { statusCode: 200, body: listHtml };
+    },
+  }).extension;
+
+  const offlineRes = await offlineExt.getPopular(1);
+  assert.equal(offlineRes.list[0].name, "SSIS-123 美しい夜の物語");
+  assert.equal(offlineRes.list[1].name, "FC2-PPV-999999 素人限定配信");
+});
