@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Ayomi Anime Extensions</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0d0f14;
+      --surface: #151923;
+      --surface-2: #1c2230;
+      --border: #2a3142;
+      --text: #eef2ff;
+      --muted: #9aa4bc;
+      --accent: #ef4444;
+      --accent-hover: #f87171;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: radial-gradient(1200px 600px at 50% -10%, rgba(239, 68, 68, 0.14), transparent), var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .wrap {
+      max-width: 980px;
+      margin: 0 auto;
+      padding: 40px 20px 72px;
+    }
+    header {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 28px;
+      margin-bottom: 24px;
+    }
+    h1 {
+      margin: 0 0 8px;
+      font-size: 1.9rem;
+      letter-spacing: -0.02em;
+    }
+    .subtitle {
+      margin: 0 0 20px;
+      color: var(--muted);
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 18px;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--text);
+      padding: 10px 16px;
+      border-radius: 10px;
+      font-weight: 600;
+      font-size: 0.92rem;
+      text-decoration: none;
+      cursor: pointer;
+      transition: background 0.15s ease, border-color 0.15s ease;
+    }
+    .btn:hover { background: #242b3d; border-color: #3a435a; }
+    .btn.primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+    }
+    .btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+    .url-box {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      background: #0b0d12;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.85rem;
+      color: #cbd5e1;
+      overflow-x: auto;
+    }
+    .url-box code { flex: 1 1 auto; word-break: break-all; }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-bottom: 16px;
+      align-items: center;
+    }
+    .input, .select {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 10px 12px;
+      border-radius: 10px;
+      font-size: 0.92rem;
+    }
+    .input { flex: 1 1 260px; }
+    .count { color: var(--muted); font-size: 0.9rem; margin-left: auto; }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
+      gap: 12px;
+    }
+    .card {
+      display: flex;
+      gap: 12px;
+      align-items: flex-start;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+    }
+    .icon {
+      width: 48px;
+      height: 48px;
+      border-radius: 10px;
+      background: var(--surface-2);
+      object-fit: cover;
+      flex-shrink: 0;
+    }
+    .meta { min-width: 0; flex: 1; }
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+    .name { font-weight: 650; font-size: 1rem; }
+    .badge {
+      font-size: 0.72rem;
+      font-weight: 600;
+      padding: 2px 7px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--border);
+      color: var(--muted);
+      text-transform: uppercase;
+    }
+    .badge.nsfw { color: var(--warn); border-color: rgba(245, 158, 11, 0.4); }
+    .sub {
+      color: var(--muted);
+      font-size: 0.82rem;
+      margin-top: 3px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+    .notes {
+      color: #cbd5e1;
+      font-size: 0.82rem;
+      margin-top: 6px;
+    }
+    .empty {
+      text-align: center;
+      color: var(--muted);
+      padding: 40px 16px;
+      background: var(--surface);
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+    }
+    .toast {
+      position: fixed;
+      bottom: 20px;
+      right: 20px;
+      background: var(--ok);
+      color: #04130a;
+      padding: 10px 14px;
+      border-radius: 10px;
+      font-weight: 650;
+      display: none;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <h1 id="repo-name">Ayomi Anime Extensions</h1>
+      <p id="repo-desc" class="subtitle">Native JavaScript anime extension repository for Ayomi and Mangayomi.</p>
+
+      <div class="actions">
+        <a id="add-ayomi" class="btn primary" href="#">Add to Ayomi</a>
+        <a id="add-mangayomi" class="btn" href="#">Add to Mangayomi</a>
+        <button id="copy-url" class="btn" type="button">Copy Repo URL</button>
+        <a id="github-link" class="btn" href="#" target="_blank" rel="noopener">GitHub Repo</a>
+      </div>
+
+      <div class="url-box">
+        <code id="index-url">Loading index URL...</code>
+      </div>
+    </header>
+
+    <div class="toolbar">
+      <input id="search" class="input" type="search" placeholder="Search anime extensions..." />
+      <select id="lang-filter" class="select">
+        <option value="">All languages</option>
+      </select>
+      <span id="count" class="count">0 sources</span>
+    </div>
+
+    <div id="grid" class="grid"></div>
+    <div id="empty" class="empty" hidden>No extensions match your filter.</div>
+  </div>
+
+  <div id="toast" class="toast">Copied repo URL!</div>
+
+  <script>
+    (async () => {
+      const baseHere = window.location.href.replace(/\/[^/]*$/, "").replace(/\/+$/, "");
+      const indexUrl = `${baseHere}/anime_index.json`;
+
+      async function fetchJson(path, fallback) {
+        try {
+          const res = await fetch(path, { cache: "no-store" });
+          if (!res.ok) return fallback;
+          return await res.json();
+        } catch {
+          return fallback;
+        }
+      }
+
+      const [repoMeta, repoConfig, rawSources, fallbackSources] = await Promise.all([
+        fetchJson("./repo.json", {}),
+        fetchJson("./repo.config.json", {}),
+        fetchJson("./anime_index.json", null),
+        fetchJson("./index.min.json", [])
+      ]);
+
+      const sources = Array.isArray(rawSources) ? rawSources : (Array.isArray(fallbackSources) ? fallbackSources : []);
+      const repoName = repoMeta?.meta?.name || repoConfig?.name || "Ayomi Anime Extensions";
+      const sourceRepoUrl = repoConfig?.sourceRepoUrl || repoMeta?.meta?.website || window.location.origin;
+
+      document.title = repoName;
+      document.getElementById("repo-name").textContent = repoName;
+      if (repoConfig?.description) {
+        document.getElementById("repo-desc").textContent = repoConfig.description;
+      }
+      document.getElementById("index-url").textContent = indexUrl;
+      document.getElementById("github-link").href = sourceRepoUrl;
+
+      const params = new URLSearchParams({
+        repo_name: repoName,
+        repo_url: sourceRepoUrl,
+        anime_url: indexUrl
+      });
+      document.getElementById("add-ayomi").href = `ayomi://add-repo?${params.toString()}`;
+      document.getElementById("add-mangayomi").href = `mangayomi://add-repo?${params.toString()}`;
+
+      document.getElementById("copy-url").addEventListener("click", async () => {
+        try {
+          await navigator.clipboard.writeText(indexUrl);
+          const toast = document.getElementById("toast");
+          toast.style.display = "block";
+          setTimeout(() => { toast.style.display = "none"; }, 1800);
+        } catch {
+          window.prompt("Copy this repository URL:", indexUrl);
+        }
+      });
+
+      const langSelect = document.getElementById("lang-filter");
+      const langs = [...new Set(sources.map((s) => s.lang).filter(Boolean))].sort();
+      for (const lang of langs) {
+        const opt = document.createElement("option");
+        opt.value = lang;
+        opt.textContent = lang.toUpperCase();
+        langSelect.appendChild(opt);
+      }
+
+      const searchEl = document.getElementById("search");
+      const gridEl = document.getElementById("grid");
+      const emptyEl = document.getElementById("empty");
+      const countEl = document.getElementById("count");
+
+      function render() {
+        const q = searchEl.value.trim().toLowerCase();
+        const lang = langSelect.value;
+        const filtered = sources.filter((s) => {
+          if (lang && s.lang !== lang) return false;
+          if (!q) return true;
+          return (
+            String(s.name || "").toLowerCase().includes(q) ||
+            String(s.baseUrl || "").toLowerCase().includes(q) ||
+            String(s.lang || "").toLowerCase().includes(q)
+          );
+        });
+
+        countEl.textContent = `${filtered.length} source${filtered.length === 1 ? "" : "s"}`;
+        gridEl.innerHTML = "";
+        emptyEl.hidden = filtered.length > 0;
+
+        for (const src of filtered) {
+          const card = document.createElement("div");
+          card.className = "card";
+
+          const img = document.createElement("img");
+          img.className = "icon";
+          img.alt = src.name || "";
+          img.src = src.iconUrl || "";
+
+          const meta = document.createElement("div");
+          meta.className = "meta";
+
+          const row = document.createElement("div");
+          row.className = "title-row";
+
+          const name = document.createElement("span");
+          name.className = "name";
+          name.textContent = src.name || "Unnamed";
+          row.appendChild(name);
+
+          const langBadge = document.createElement("span");
+          langBadge.className = "badge";
+          langBadge.textContent = src.lang || "all";
+          row.appendChild(langBadge);
+
+          const verBadge = document.createElement("span");
+          verBadge.className = "badge";
+          verBadge.textContent = `v${src.version || "0.0.1"}`;
+          row.appendChild(verBadge);
+
+          if (src.isNsfw) {
+            const nsfw = document.createElement("span");
+            nsfw.className = "badge nsfw";
+            nsfw.textContent = "18+";
+            row.appendChild(nsfw);
+          }
+
+          const sub = document.createElement("div");
+          sub.className = "sub";
+          sub.textContent = src.baseUrl || "";
+
+          meta.appendChild(row);
+          meta.appendChild(sub);
+
+          if (src.notes) {
+            const notes = document.createElement("div");
+            notes.className = "notes";
+            notes.textContent = src.notes;
+            meta.appendChild(notes);
+          }
+
+          card.appendChild(img);
+          card.appendChild(meta);
+          gridEl.appendChild(card);
+        }
+      }
+
+      searchEl.addEventListener("input", render);
+      langSelect.addEventListener("change", render);
+      render();
+    })();
+  </script>
+</body>
+</html>

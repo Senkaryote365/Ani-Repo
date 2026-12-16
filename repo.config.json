@@ -1,0 +1,10 @@
+{
+  "name": "Ayomi Anime Extensions",
+  "shortName": "Ayomi Extensions",
+  "description": "Community anime extensions repository compatible with Ayomi and Mangayomi.",
+  "owner": "Senkaryote365",
+  "repo": "Ani-Repo",
+  "defaultBranch": "repo",
+  "website": "https://Senkaryote365.github.io/Ani-Repo",
+  "sourceRepoUrl": "https://github.com/Senkaryote365/Ani-Repo"
+}
