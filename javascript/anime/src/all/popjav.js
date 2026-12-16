@@ -9,7 +9,7 @@ const mangayomiSources = [
     itemType: 1,
     sourceCodeLanguage: 1,
     isManga: false,
-    version: "0.0.3",
+    version: "0.0.4",
     appMinVerReq: "0.5.0",
     isNsfw: true,
     hasCloudflare: true,
@@ -542,14 +542,17 @@ class DefaultExtension extends MProvider {
     return streamUrl;
   }
 
-  async _parseHlsVariants(masterUrl, headers, prefix, forceMaster = false) {
+  async _parseHlsVariants(masterUrl, headers, prefix, forceMaster = false, skipOnFetchFailure = false) {
     const out = [];
     const parsedVariants = [];
+    let fetchOk = false;
     try {
       const res = await this.embedClient.get(masterUrl, headers);
+      const status = res && typeof res.statusCode === "number" ? res.statusCode : 200;
       const body = res && res.body ? res.body : "";
+      fetchOk = status >= 200 && status < 400 && body.includes("#EXTM3U");
       const hasSeparateAudio = body.includes("#EXT-X-MEDIA:TYPE=AUDIO");
-      if (!forceMaster && !hasSeparateAudio && body.includes("#EXT-X-STREAM-INF:")) {
+      if (fetchOk && !forceMaster && !hasSeparateAudio && body.includes("#EXT-X-STREAM-INF:")) {
         const lastSlash = masterUrl.lastIndexOf("/");
         const base = lastSlash !== -1 ? masterUrl.slice(0, lastSlash + 1) : `${masterUrl}/`;
         const blocks = body.split("#EXT-X-STREAM-INF:").slice(1);
@@ -585,7 +588,10 @@ class DefaultExtension extends MProvider {
         }
       }
     } catch (_) {
-      // Fall back to master playlist URL below
+      fetchOk = false;
+    }
+    if (!fetchOk && skipOnFetchFailure) {
+      return [];
     }
     if (parsedVariants.length > 1) {
       const proxiedMaster = !/\.m3u8(\?|$)/i.test(masterUrl)
@@ -840,16 +846,24 @@ class DefaultExtension extends MProvider {
             const seenLinkUrls = new Set();
             let parsedPrimary = false;
 
-            const addDirectOrParsed = async (rawCandidate, tagSuffix, forceMaster) => {
-              if (!rawCandidate || typeof rawCandidate !== "string") return;
+            const ordered = [
+              [linksObj.hls2, "", false],
+              [linksObj.hls1, "H1", false],
+              [linksObj.hls3, "Alt", true],
+              [linksObj.hls4, "Mirror", false]
+            ].filter(([rawCandidate]) => typeof rawCandidate === "string" && rawCandidate.trim().length > 0);
+
+            const addDirectOrParsed = async (rawCandidate, tagSuffix, forceMaster, hasBackup) => {
               const abs = this._absUrl(rawCandidate, finalOrigin);
               if (!abs || seenLinkUrls.has(abs)) return;
               seenLinkUrls.add(abs);
               const qPrefix = tagSuffix ? `${prefix} ${tagSuffix}` : prefix;
               if (!parsedPrimary) {
-                parsedPrimary = true;
-                const parsed = await this._parseHlsVariants(abs, finalHeaders, qPrefix, forceMaster);
-                for (const item of parsed) out.push(item);
+                const parsed = await this._parseHlsVariants(abs, finalHeaders, qPrefix, forceMaster, hasBackup);
+                if (parsed.length > 0) {
+                  parsedPrimary = true;
+                  for (const item of parsed) out.push(item);
+                }
               } else {
                 const isM3u8 = /\.m3u8(\?|$)/i.test(abs);
                 const finalUrl = forceMaster || !isM3u8
@@ -864,10 +878,11 @@ class DefaultExtension extends MProvider {
               }
             };
 
-            await addDirectOrParsed(linksObj.hls2, "", false);
-            await addDirectOrParsed(linksObj.hls1, "H1", false);
-            await addDirectOrParsed(linksObj.hls3, "Alt", true);
-            await addDirectOrParsed(linksObj.hls4, "Mirror", false);
+            for (let idx = 0; idx < ordered.length; idx++) {
+              const [rawCandidate, tagSuffix, forceMaster] = ordered[idx];
+              const hasBackup = idx < ordered.length - 1 || out.length > 0;
+              await addDirectOrParsed(rawCandidate, tagSuffix, forceMaster, hasBackup);
+            }
 
             if (out.length > 0) return out;
           } catch (_) {}

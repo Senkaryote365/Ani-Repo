@@ -454,3 +454,49 @@ test("popjav.js prefers VidHide hls2/hls3 over TikTok hls4 and skips StreamTape 
   assert.match(videos[4].url, /^http:\/\/127\.0\.0\.1:9999\//);
   assert.equal(videos[5].originalUrl, "https://callistanise.com/stream/tt-tok/master.m3u8");
 });
+
+test("popjav.js skips failing HTTP 502 VidHide hls2 mirror and promotes working hls3 Alt", async () => {
+  const popjavPath = path.join(ROOT_DIR, "javascript", "anime", "src", "all", "popjav.js");
+  const code = fs.readFileSync(popjavPath, "utf8");
+
+  class VidHide502Doc {
+    selectFirst() { return { text: "", getHref: "", getSrc: "", attr: () => "" }; }
+    select(sel) {
+      if (sel === "#e1 span") return [{ className: "e1s1", text: "EV", attr: () => "e1s1" }];
+      return [];
+    }
+  }
+
+  const packedPost = `eval(function(p,a,c,k,e,d){while(c--){if(k[c]){p=p.replace(new RegExp('\\\\b'+c+'\\\\b','g'),k[c])}}return p}('0 1=\\'<2 3="4://5.6/v/7"></2>\\';',8,8,'var|e1s1|iframe|src|https|minochinos|com|vid502'.split('|'),0,{}))`;
+  const postHtml = `<script>${packedPost}</script>`;
+  const vidHideHtml = `<script>var links = ${JSON.stringify({
+    hls4: "/stream/tt-502/master.m3u8",
+    hls3: "https://cdn.smartcheckout.shop/vid502/master.txt",
+    hls2: "https://cdn.acek-cdn.com/hls2/vid502/master.m3u8",
+  })};</script>`;
+
+  const { extension } = loadJsExtension(code, "popjav.js", {
+    Document: VidHide502Doc,
+    createHlsProxyUrl: async (targetUrl) => `http://127.0.0.1:9999/tok/playlist.m3u8?u=${encodeURIComponent(targetUrl)}`,
+    http: async (_method, url) => {
+      if (url.includes("minochinos.com/v/vid502")) {
+        return { statusCode: 200, body: vidHideHtml, headers: {}, request: { url: "https://callistanise.com/v/vid502" } };
+      }
+      if (url.includes("cdn.acek-cdn.com/hls2/vid502/master.m3u8")) {
+        return { statusCode: 502, body: "502 Bad Gateway", headers: {}, request: { url } };
+      }
+      if (url.includes("cdn.smartcheckout.shop/vid502/master.txt")) {
+        return { statusCode: 200, body: "#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=1000000\nindex.txt\n", headers: {}, request: { url } };
+      }
+      return { statusCode: 200, body: postHtml, headers: {}, request: { url } };
+    },
+  });
+
+  const videos = await extension.getVideoList("https://popjav.in/fc2/pp-502/#ep=e1");
+  assert.deepEqual(
+    [...videos.map((v) => v.quality)],
+    ["EV (VidHide) Alt - Auto", "EV (VidHide) - Mirror"],
+  );
+  assert.ok(!videos.some((v) => v.originalUrl.includes("acek-cdn.com")), "Dead 502 hls2 URL should not be emitted");
+  assert.equal(videos[0].originalUrl, "https://cdn.smartcheckout.shop/vid502/master.txt");
+});
